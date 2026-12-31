@@ -1,0 +1,43 @@
+# Read-only Prometheus telemetry exporters for the Linux GPU node (e.g. llm01):
+#   - dcgm-exporter (:9400/metrics) -> rich NVIDIA GPU telemetry via DCGM
+#   - node-exporter (:9100/metrics) -> host CPU / RAM / network (detects VRAM->RAM offload)
+#
+# Combined with `llama-server --metrics` (:8080/metrics) or `vLLM` (:8000/metrics),
+# this node exposes ONLY read-only HTTP /metrics endpoints — ZERO Elasticsearch credentials.
+
+services:
+  dcgm-exporter:
+    image: nvcr.io/nvidia/k8s/dcgm-exporter:latest
+    container_name: dcgm-exporter
+    restart: unless-stopped
+    cap_add:
+      - SYS_ADMIN
+    ports:
+      - "9400:9400"
+    volumes:
+      - ./rtx-counters.csv:/etc/dcgm-exporter/rtx-counters.csv:ro
+    command: ["-f", "/etc/dcgm-exporter/rtx-counters.csv"]
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: all
+              capabilities: [gpu]
+
+  node-exporter:
+    image: prom/node-exporter:v1.8.2
+    container_name: node-exporter
+    restart: unless-stopped
+    pid: host
+    ports:
+      - "9100:9100"
+    volumes:
+      - /proc:/host/proc:ro
+      - /sys:/host/sys:ro
+      - /:/rootfs:ro
+    command:
+      - "--path.procfs=/host/proc"
+      - "--path.sysfs=/host/sys"
+      - "--path.rootfs=/rootfs"
+      - "--collector.filesystem.mount-points-exclude=^/(sys|proc|dev|host|etc)($$|/)"

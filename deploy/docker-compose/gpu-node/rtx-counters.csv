@@ -1,0 +1,43 @@
+# Curated DCGM counters for consumer NVIDIA GeForce RTX cards (e.g. RTX 3060 / 3060 Ti).
+#
+# Format: DCGM_FIELD_ID, prometheus_type, help_text
+#
+# Core DCGM_FI_DEV_* fields are broadly supported on GeForce RTX drivers.
+# Profiling fields (DCGM_FI_PROF_*) are often restricted on consumer cards
+# and are commented out below — uncomment individually to test on your hardware.
+
+# --- GPU & Memory Utilization ---
+DCGM_FI_DEV_GPU_UTIL, gauge, GPU utilization (in %).
+DCGM_FI_DEV_MEM_COPY_UTIL, gauge, Memory utilization (in %).
+DCGM_FI_DEV_ENC_UTIL, gauge, Encoder utilization (in %).
+DCGM_FI_DEV_DEC_UTIL, gauge, Decoder utilization (in %).
+
+# --- Framebuffer (VRAM) ---
+DCGM_FI_DEV_FB_FREE, gauge, Framebuffer memory free (in MiB).
+DCGM_FI_DEV_FB_USED, gauge, Framebuffer memory used (in MiB).
+DCGM_FI_DEV_FB_TOTAL, gauge, Framebuffer memory total (in MiB).
+
+# --- Thermals, Power & Fan ---
+DCGM_FI_DEV_GPU_TEMP, gauge, GPU temperature (in C).
+DCGM_FI_DEV_MEMORY_TEMP, gauge, Memory temperature (in C).
+DCGM_FI_DEV_POWER_USAGE, gauge, Power draw (in W).
+DCGM_FI_DEV_TOTAL_ENERGY_CONSUMPTION, counter, Total energy consumption since boot in mJ.
+DCGM_FI_DEV_FAN_SPEED, gauge, Fan speed (in %).
+
+# --- Clocks, Performance State & Throttling ---
+DCGM_FI_DEV_SM_CLOCK, gauge, SM clock frequency (in MHz).
+DCGM_FI_DEV_MEM_CLOCK, gauge, Memory clock frequency (in MHz).
+DCGM_FI_DEV_PSTATE, gauge, Performance state (0 = max performance, 15 = min).
+DCGM_FI_DEV_CLOCK_THROTTLE_REASONS, gauge, Current clock throttle reasons (bitmask).
+
+# --- Health & PCIe ---
+DCGM_FI_DEV_XID_ERRORS, gauge, Value of the last XID error encountered.
+DCGM_FI_DEV_PCIE_REPLAY_COUNTER, counter, Total number of PCIe retries.
+
+# --- Optional Profiling Counters (Enterprise GPUs; test individually on RTX) ---
+# DCGM_FI_PROF_SM_ACTIVE, gauge, The ratio of cycles an SM has at least 1 warp assigned.
+# DCGM_FI_PROF_SM_OCCUPANCY, gauge, The ratio of number of warps resident on an SM.
+# DCGM_FI_PROF_PIPE_TENSOR_ACTIVE, gauge, Ratio of cycles the tensor (HMMA) pipe is active.
+# DCGM_FI_PROF_DRAM_ACTIVE, gauge, Ratio of cycles the device memory interface is active.
+# DCGM_FI_PROF_PCIE_TX_BYTES, counter, The number of bytes of active PCIe tx data.
+# DCGM_FI_PROF_PCIE_RX_BYTES, counter, The number of bytes of active PCIe rx data.

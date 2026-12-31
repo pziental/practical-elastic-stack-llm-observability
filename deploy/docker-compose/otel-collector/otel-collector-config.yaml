@@ -1,0 +1,89 @@
+# Central OpenTelemetry Collector (otelcol-contrib) for Elastic Stack 9
+#   - Metrics (PULL): scrapes llama-server/vLLM, dcgm-exporter, and node-exporter over HTTP
+#   - Logs    (PUSH): receives RFC5424 syslog over TCP
+#   - Export: sends both metrics and logs to Elasticsearch 9 in native `otel` mapping mode
+
+extensions:
+  basicauth/elastic:
+    client_auth:
+      username: "elastic"
+      password: "${env:ELASTICSEARCH_PASSWORD}"
+  health_check:
+    endpoint: "0.0.0.0:13133"
+
+receivers:
+  prometheus:
+    config:
+      scrape_configs:
+        - job_name: "llm-inference"
+          scrape_interval: 5s
+          metrics_path: "/metrics"
+          static_configs:
+            - targets: ["${env:GPU_NODE_IP}:${env:LLM_METRICS_PORT}"]
+              labels:
+                service_component: "llm-server"
+
+        - job_name: "nvidia-gpu-dcgm"
+          scrape_interval: 5s
+          metrics_path: "/metrics"
+          static_configs:
+            - targets: ["${env:GPU_NODE_IP}:${env:GPU_METRICS_PORT}"]
+              labels:
+                service_component: "nvidia-gpu"
+
+        - job_name: "gpu-node-host"
+          scrape_interval: 10s
+          metrics_path: "/metrics"
+          static_configs:
+            - targets: ["${env:GPU_NODE_IP}:${env:HOST_METRICS_PORT}"]
+              labels:
+                service_component: "gpu-host"
+
+  syslog:
+    tcp:
+      listen_address: "0.0.0.0:54526"
+    protocol: rfc5424
+
+processors:
+  memory_limiter:
+    check_interval: 1s
+    limit_mib: 512
+    spike_limit_mib: 128
+
+  resource/llm_lab:
+    attributes:
+      - key: service.namespace
+        value: "llm-observability"
+        action: upsert
+      - key: llm.model
+        value: "${env:LLM_MODEL_NAME}"
+        action: upsert
+
+  batch:
+    send_batch_size: 2048
+    timeout: 5s
+
+exporters:
+  elasticsearch:
+    endpoints: ["${env:ELASTICSEARCH_HOST}"]
+    auth:
+      authenticator: basicauth/elastic
+    mapping:
+      mode: otel
+    logs_index: "logs-llm.otel-default"
+    metrics_index: "metrics-llm.otel-default"
+
+service:
+  extensions: [basicauth/elastic, health_check]
+  pipelines:
+    metrics:
+      receivers: [prometheus]
+      processors: [memory_limiter, resource/llm_lab, batch]
+      exporters: [elasticsearch]
+    logs:
+      receivers: [syslog]
+      processors: [memory_limiter, resource/llm_lab, batch]
+      exporters: [elasticsearch]
+  telemetry:
+    logs:
+      level: info
