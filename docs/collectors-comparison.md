@@ -56,3 +56,23 @@ This document compares the supported component options in this repository so you
 | **Zero ES Credentials on GPU Node** | Yes (in remote-pull mode) | Yes (native design) | Possible with remote Metricbeat |
 | **Metrics + Logs in One Collector** | Yes | Yes | Separate Beats / Logstash |
 | **Kubernetes Portability** | High (ECK Agent CRD) | Very High (OTel Operator / Helm) | High (DaemonSet / Helm) |
+
+---
+
+## Live Lab Field Notes (Validated on NVIDIA GeForce RTX 3060 12 GB)
+
+Real-world validation on a consumer RTX 3060 12 GB (`llama.cpp` + Ubuntu Linux, native exporters with zero Docker on the GPU node) surfaced four high-signal lessons:
+
+1. **`nvidia_gpu_exporter` vs. `dcgm-exporter` on Consumer GeForce RTX:**
+   - NVIDIA disables hardware profiling counters (`DCGM_FI_PROF_*`) on GeForce RTX GPUs, leaving `dcgm-exporter` 4.10 with **16 scalar metrics** and a slower default collection window (~390 MB RAM + ~4.2 GB DCGM/CUDA packages).
+   - `utkuozdemir/nvidia_gpu_exporter` (`:9835/metrics`) exposed **103 real-time NVML metrics** (~15 MB RAM, single static Go binary) and caught instantaneous **99% GPU compute / 100% memory controller utilization, 170 W TDP power cap throttling (`sw_power_cap=1`), and 1942 MHz SM boost clocks**.
+   - **Rule of thumb:** Use `nvidia_gpu_exporter` as primary on GeForce RTX workstations/homelabs (keep `dcgm-exporter` for A/B comparison); use `dcgm-exporter` as primary on datacenter GPUs (L4, L40S, A100, H100) and Kubernetes with NVIDIA GPU Operator.
+2. **Dense 7B vs. 35B-A3B MoE (`--moe-cache-fit`):**
+   - A 33.5 GB 35B-A3B MoE model (`Q4_K_M`) with `llama-server --moe-cache-fit` (caching ~41–44% of hot experts in RTX 3060 VRAM + pinning remaining experts in 42 GB host RAM) achieved **71.0 tok/s** at **140 W** (zero power-cap throttling) — faster and cooler than a 4.4 GB dense 7B model (**65.5 tok/s** at **170 W** with `sw_power_cap=1`).
+3. **`llama.cpp` Throughput Metrics & Native Claude Code `/v1/messages`:**
+   - Recent `llama-server` builds emit `0` for legacy `predicted_tokens_seconds`; compute real throughput from cumulative counters (`rate(llamacpp:tokens_predicted_total[30s])` in PromQL or `tokens_predicted_total.rate` via Metricbeat `rate_counters: true`).
+   - Recent `llama-server` builds also expose Anthropic's native `/v1/messages` endpoint out of the box (pair with `-c 65536 --parallel 1 -ctk q8_0 -ctv q8_0 -fa on --jinja` for agentic coding CLIs like Claude Code).
+4. **Elastic Stack 9.2.3 & Syslog Hygiene:**
+   - Metricbeat 9.2.3 requires `--strict.perms=false` (double dash) and boolean `setup.ilm.enabled: true` (not `"auto"`).
+   - Forwarding `systemd` LLM logs via `rsyslog` on modern Ubuntu requires `ForwardToSyslog=yes` in `/etc/systemd/journald.conf.d/`, and OTel Collector's RFC5424 TCP syslog receiver requires `TCP_Framing="octet-counted"`.
+
