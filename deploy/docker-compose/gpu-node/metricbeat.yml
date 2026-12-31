@@ -30,9 +30,23 @@ metricbeat.modules:
     use_types: true
     rate_counters: true
     fields:
-      service.name: "nvidia-gpu"
+      service.name: "nvidia-gpu-exporter"
       llm.model: "${LLM_MODEL_NAME:local-gguf}"
     fields_under_root: true
+
+  # Optional A/B comparison: uncomment if also running NVIDIA dcgm-exporter on :9400
+  # - module: prometheus
+  #   metricsets: ["collector"]
+  #   period: 5s
+  #   hosts: ["127.0.0.1:9400"]
+  #   metrics_path: "/metrics"
+  #   namespace: "gpu_dcgm"
+  #   use_types: true
+  #   rate_counters: true
+  #   fields:
+  #     service.name: "dcgm-exporter"
+  #     llm.model: "${LLM_MODEL_NAME:local-gguf}"
+  #   fields_under_root: true
 
   - module: system
     period: 5s
@@ -48,6 +62,12 @@ metricbeat.modules:
 processors:
   - add_host_metadata:
       when.not.contains.tags: forwarded
+
+# Elastic Stack 9.2.3 requires boolean true/false (not "auto")
+setup.ilm.enabled: true
+setup.template.settings:
+  index.number_of_shards: 1
+  index.number_of_replicas: 0
 
 setup.kibana:
   host: "${KIBANA_HOST:http://127.0.0.1:5601}"
