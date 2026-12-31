@@ -1,0 +1,38 @@
+# Environment & secrets (keep *.env.example tracked)
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+*.crt
+*.p12
+*.jks
+*.token
+secrets/
+
+# Local model weights & large binary artifacts
+*.gguf
+*.safetensors
+*.bin
+models/
+
+# Local data volumes / Elasticsearch snapshots
+data/
+esdata*/
+snapshots/
+
+# OS & editor files
+.DS_Store
+Thumbs.db
+*.swp
+*.swo
+*~
+.idea/
+.vscode/
+
+# Python & logs
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+*.log
