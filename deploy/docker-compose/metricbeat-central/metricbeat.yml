@@ -1,0 +1,66 @@
+# Central Metricbeat 9.2.3 configuration running on obs-host (Docker Compose).
+# Pulls all 4 HTTP /metrics endpoints from the remote GPU host with ZERO Elastic
+# credentials stored on the GPU machine, feeding all 18 panels of the Kibana dashboard.
+
+metricbeat.modules:
+  # 1. LLM inference server (llama-server --metrics or vLLM /metrics)
+  - module: prometheus
+    period: 5s
+    hosts: ["http://${LLM_HOST:192.0.2.20}:8080"]
+    metrics_path: /metrics
+    metricsets: ["collector"]
+    use_types: true
+    rate_counters: true
+    fields_under_root: true
+    fields:
+      service.name: "llama-server"
+      observer.target: "${LLM_HOST:192.0.2.20}"
+
+  # 2. Primary GPU telemetry on consumer GeForce RTX (nvidia_gpu_exporter — 103 NVML metrics)
+  - module: prometheus
+    period: 5s
+    hosts: ["http://${LLM_HOST:192.0.2.20}:9835"]
+    metrics_path: /metrics
+    metricsets: ["collector"]
+    use_types: true
+    rate_counters: true
+    fields_under_root: true
+    fields:
+      service.name: "nvidia-gpu-exporter"
+      observer.target: "${LLM_HOST:192.0.2.20}"
+
+  # 3. Optional A/B GPU telemetry (NVIDIA dcgm-exporter — remove if not running DCGM)
+  - module: prometheus
+    period: 10s
+    hosts: ["http://${LLM_HOST:192.0.2.20}:9400"]
+    metrics_path: /metrics
+    metricsets: ["collector"]
+    use_types: true
+    rate_counters: true
+    fields_under_root: true
+    fields:
+      service.name: "dcgm-exporter"
+      observer.target: "${LLM_HOST:192.0.2.20}"
+
+  # 4. Remote GPU host CPU, Load Average & RAM (node_exporter — powers Host MoE Offload panels)
+  - module: prometheus
+    period: 5s
+    hosts: ["http://${LLM_HOST:192.0.2.20}:9100"]
+    metrics_path: /metrics
+    metricsets: ["collector"]
+    use_types: true
+    rate_counters: true
+    fields_under_root: true
+    fields:
+      service.name: "node-exporter"
+      observer.target: "${LLM_HOST:192.0.2.20}"
+
+setup.ilm.enabled: true
+setup.template.settings:
+  index.number_of_shards: 1
+  index.number_of_replicas: 0
+
+output.elasticsearch:
+  hosts: ["${ELASTICSEARCH_HOST:http://elasticsearch:9200}"]
+  username: "elastic"
+  password: "${ELASTICSEARCH_PASSWORD}"

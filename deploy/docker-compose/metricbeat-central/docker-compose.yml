@@ -1,0 +1,21 @@
+services:
+  metricbeat-llm:
+    image: docker.elastic.co/beats/metricbeat:${ELASTIC_VERSION:-9.2.3}
+    container_name: metricbeat-llm
+    restart: unless-stopped
+    user: root
+    environment:
+      - ELASTICSEARCH_HOST=${ELASTICSEARCH_HOST:-http://elasticsearch:9200}
+      - ELASTICSEARCH_PASSWORD=${ELASTICSEARCH_PASSWORD}
+      - LLM_HOST=${LLM_HOST:-192.0.2.20}
+    volumes:
+      - ./metricbeat.yml:/usr/share/metricbeat/metricbeat.yml:ro
+    # Note: Elastic Stack 9.2.3 uses double-dash --strict.perms=false
+    command: ["-e", "--strict.perms=false"]
+    networks:
+      - elastic-net
+
+networks:
+  elastic-net:
+    external: true
+    name: elastic-stack_elastic
