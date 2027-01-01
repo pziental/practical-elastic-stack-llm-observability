@@ -10,7 +10,7 @@ Full 7-phase RTX 3060 benchmark results: [`docs/benchmarks-rtx3060.md`](benchmar
 
 When running local LLM inference (`llama-server`, `vLLM`, or `Ollama`), checking `/health` or glancing at `nvidia-smi` only gives a point-in-time snapshot. It misses:
 - **Silent GPU fallbacks:** A missing `cudart` directory in `LD_LIBRARY_PATH` lets `llama-server` return `HTTP 200 {"status":"ok"}` while silently running on CPU-only (`3.56 tok/s`, `VRAM = 1 MiB`, `GPU = 0%`).
-- **KV cache OOMs & long-context cliffs:** Default `f16` KV cache with `-fa off` drops decode speed by 62% at 16K and crashes with CUDA OOM at 32K (`11,909 / 12,288 MiB`), whereas `q8_0 + -fa on` scales cleanly to 56K+ tokens.
+- **KV cache OOMs & long-context cliffs:** Default `f16` KV cache with `-fa off` drops decode speed by 38% at 16K (`66.77 -> 41.26 tok/s`) and crashes with CUDA OOM at 32K (`11,909 / 12,288 MiB`), whereas `q8_0 + -fa on` scales cleanly to 56K+ tokens.
 - **CPU/PCIe offload starvation (`--cpu-moe`):** GPU compute drops to `12.2%` (`49.7 W`) while host `node_load1` spikes to `13.50` and decode collapses 5.5x (`71.1 -> 12.9 tok/s`).
 - **Power-cap throttling (`sw_power_cap=1`):** Dense 7B hits `170.2 W` TDP and throttles, while a 5x larger `35B-A3B` MoE runs faster (`71.1 tok/s`) and cooler (`143.6 W`, 0 throttling).
 - **Long agentic loops:** When a single turn generates 24,000+ tokens over 6 minutes, Prometheus metrics only show `99% GPU` — you need Logstash-parsed `print_timing` logs (`llm.stream_tg_3s_tps`, `llm.decode_tps`, `llm.prefill_tps`) correlated on the same timeline.

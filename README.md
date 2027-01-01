@@ -56,7 +56,7 @@ Full 40-minute, 7-phase controlled study in [`docs/benchmarks-rtx3060.md`](docs/
 | **KV `q8_0` + Flash Attention (`-fa on`) vs. `f16 -fa off`** | **2.3x faster prefill** (`1,982` vs. `874 tok/s`), **+62% decode** at 16K; avoids **32K CUDA OOM crash (`11,909 MiB`)** and scales cleanly to **56K @ 63.3 tok/s** |
 | **Context Allocation (`-c 16K` vs. `64K` vs. `128K`)** | Trades KV buffer directly against hot GPU MoE cache: `45%` (`72.4 tok/s`) vs. `41%` (`71.1 tok/s`) vs. `35%` (`69.7 tok/s`) |
 | **Naive `--cpu-moe` Offload Signature** | Speed drops **5.5x** (`71.1 -> 12.9 tok/s`), GPU util falls to **12.2%** (`49.7 W`), while Host `load1` spikes to **13.50** (CPU `98.1%`) |
-| **Concurrency (`--parallel 4`)** | Aggregate throughput scales **+81% (`129.5 tok/s`)** at 4 concurrent requests; 6-request burst triggers `requests_deferred = 2` |
+| **Concurrency (`--parallel 4`)** | End-to-end wall-clock throughput scales **+103% (`63.69 -> 129.5 tok/s`)** from 1 to 4 concurrent requests; 6-request burst triggers `requests_deferred = 2` |
 | **Dense 7B vs. 35B-A3B MoE** | Dense 7B hits **170.2 W TDP** (`11x sw_power_cap=1`, `66.2 tok/s`), while 5x larger MoE runs **faster (`71.1 tok/s`) and 26.6 W cooler (`143.6 W`, 0 throttling)** |
 | **Observer Effect (GPU Node Overhead)** | `nvidia_gpu_exporter` (`24.6 MB`) + `node_exporter` (`25.4 MB`) + `rsyslogd` (`5.8 MB`) = **~56 MB RAM total** (10x lighter than DCGM alone) |
 
