@@ -1,0 +1,184 @@
+{
+  "window_utc": {
+    "start": "2026-12-31T22:03:01Z",
+    "end": "2026-12-31T22:42:47Z"
+  },
+  "hardware": "NVIDIA GeForce RTX 3060 12 GB (170 W TDP, driver 620-open / CUDA 13.5), 16 vCPU, 42 GiB RAM",
+  "llama_cpp_build": "b13876 (CUDA 12.8 prebuilt x64)",
+  "phases": {
+    "phase1_thermal_soak_moe_optimized": {
+      "start_utc": "2026-12-31T22:03:01Z",
+      "end_utc": "2026-12-31T22:05:53Z",
+      "summary": {
+        "n": 12,
+        "decode_tps_median": 71.07,
+        "decode_tps_min": 67.03,
+        "decode_tps_max": 71.99,
+        "prefill_tps_median": 121.84,
+        "ttft_s_median": 0.315,
+        "total_generated_tokens": 10200,
+        "gpu_temp_max_c": 66.75,
+        "gpu_power_max_w": 143.56,
+        "gpu_power_avg_w": 133.5,
+        "vram_max_mib": 10877.0,
+        "gpu_util_avg_pct": 91.4,
+        "mem_util_avg_pct": 72.5,
+        "sm_clock_avg_mhz": 1914.0,
+        "sw_power_cap_hits": 0,
+        "hw_thermal_hits": 0,
+        "host_load1_max": 1.52,
+        "host_ram_used_max_mb": 24847
+      }
+    },
+    "phase2a_context_scaling_q8_fa_on": {
+      "start_utc": "2026-12-31T22:07:42Z",
+      "end_utc": "2026-12-31T22:09:02Z",
+      "summary": {
+        "n": 5,
+        "decode_tps_median": 66.76,
+        "decode_tps_min": 63.33,
+        "decode_tps_max": 66.95,
+        "prefill_tps_median": 1926.36,
+        "ttft_s_median": 8.231,
+        "total_generated_tokens": 1100,
+        "gpu_temp_max_c": 67.88,
+        "gpu_power_max_w": 153.45,
+        "gpu_power_avg_w": 139.3,
+        "vram_max_mib": 11389.0,
+        "gpu_util_avg_pct": 93.8,
+        "mem_util_avg_pct": 71.4,
+        "sm_clock_avg_mhz": 1888.0,
+        "sw_power_cap_hits": 10,
+        "hw_thermal_hits": 0,
+        "host_load1_max": 1.45,
+        "host_ram_used_max_mb": 28939
+      }
+    },
+    "phase2b_context_scaling_f16_fa_off": {
+      "start_utc": "2026-12-31T22:09:02Z",
+      "end_utc": "2026-12-31T22:15:40Z",
+      "vram_at_crash_mib": 11909,
+      "note": "Hit CUDA OOM at 32K prompt (11,909 / 12,288 MiB VRAM = 96.9%)"
+    },
+    "phase3_cpu_moe_bottleneck": {
+      "start_utc": "2026-12-31T22:36:09Z",
+      "end_utc": "2026-12-31T22:37:44Z",
+      "summary": {
+        "n": 4,
+        "decode_tps_median": 12.86,
+        "decode_tps_min": 10.52,
+        "decode_tps_max": 13.69,
+        "prefill_tps_median": 51.06,
+        "ttft_s_median": 0.812,
+        "total_generated_tokens": 1040,
+        "gpu_temp_max_c": 56.34,
+        "gpu_power_max_w": 49.72,
+        "gpu_power_avg_w": 44.3,
+        "vram_max_mib": 3525.0,
+        "gpu_util_avg_pct": 12.2,
+        "mem_util_avg_pct": 9.8,
+        "sm_clock_avg_mhz": 1777.0,
+        "sw_power_cap_hits": 0,
+        "hw_thermal_hits": 0,
+        "host_load1_max": 13.5,
+        "host_ram_used_max_mb": 3515
+      }
+    },
+    "phase4_concurrency_parallel4": {
+      "start_utc": "2026-12-31T22:37:44Z",
+      "end_utc": "2026-12-31T22:38:48Z",
+      "summary": {
+        "n": 11,
+        "decode_tps_median": 35.1,
+        "decode_tps_min": 33.28,
+        "decode_tps_max": 71.48,
+        "prefill_tps_median": 61.46,
+        "ttft_s_median": 0.777,
+        "total_generated_tokens": 4600,
+        "gpu_temp_max_c": 66.38,
+        "gpu_power_max_w": 148.76,
+        "gpu_power_avg_w": 129.3,
+        "vram_max_mib": 10967.0,
+        "gpu_util_avg_pct": 86.1,
+        "mem_util_avg_pct": 59.8,
+        "sm_clock_avg_mhz": 1895.0,
+        "sw_power_cap_hits": 0,
+        "hw_thermal_hits": 0,
+        "host_load1_max": 9.24,
+        "host_ram_used_max_mb": 24273
+      }
+    },
+    "phase5a_ctx_alloc_16k": {
+      "start_utc": "2026-12-31T22:38:48Z",
+      "end_utc": "2026-12-31T22:39:47Z",
+      "summary": {
+        "n": 4,
+        "decode_tps_median": 72.38,
+        "decode_tps_min": 72.14,
+        "decode_tps_max": 73.35,
+        "prefill_tps_median": 125.51,
+        "ttft_s_median": 0.377,
+        "total_generated_tokens": 2400,
+        "gpu_temp_max_c": 62.88,
+        "gpu_power_max_w": 140.9,
+        "gpu_power_avg_w": 126.1,
+        "vram_max_mib": 10881.0,
+        "gpu_util_avg_pct": 87.4,
+        "mem_util_avg_pct": 68.8,
+        "sm_clock_avg_mhz": 1903.0,
+        "sw_power_cap_hits": 0,
+        "hw_thermal_hits": 0,
+        "host_load1_max": 3.78,
+        "host_ram_used_max_mb": 23037
+      }
+    },
+    "phase5b_ctx_alloc_128k": {
+      "start_utc": "2026-12-31T22:39:47Z",
+      "end_utc": "2026-12-31T22:40:50Z",
+      "summary": {
+        "n": 4,
+        "decode_tps_median": 69.7,
+        "decode_tps_min": 67.14,
+        "decode_tps_max": 70.29,
+        "prefill_tps_median": 107.99,
+        "ttft_s_median": 0.4,
+        "total_generated_tokens": 2400,
+        "gpu_temp_max_c": 62.97,
+        "gpu_power_max_w": 137.15,
+        "gpu_power_avg_w": 123.7,
+        "vram_max_mib": 10783.0,
+        "gpu_util_avg_pct": 88.9,
+        "mem_util_avg_pct": 68.8,
+        "sm_clock_avg_mhz": 1904.0,
+        "sw_power_cap_hits": 0,
+        "hw_thermal_hits": 0,
+        "host_load1_max": 2.08,
+        "host_ram_used_max_mb": 23473
+      }
+    },
+    "phase6_dense_7b_vram": {
+      "start_utc": "2026-12-31T22:40:50Z",
+      "end_utc": "2026-12-31T22:41:37Z",
+      "summary": {
+        "n": 5,
+        "decode_tps_median": 66.22,
+        "decode_tps_min": 66.08,
+        "decode_tps_max": 66.43,
+        "prefill_tps_median": 1077.7,
+        "ttft_s_median": 0.049,
+        "total_generated_tokens": 2403,
+        "gpu_temp_max_c": 68.59,
+        "gpu_power_max_w": 170.16,
+        "gpu_power_avg_w": 158.5,
+        "vram_max_mib": 5391.0,
+        "gpu_util_avg_pct": 88.0,
+        "mem_util_avg_pct": 88.3,
+        "sm_clock_avg_mhz": 1800.0,
+        "sw_power_cap_hits": 11,
+        "hw_thermal_hits": 0,
+        "host_load1_max": 1.43,
+        "host_ram_used_max_mb": 2419
+      }
+    }
+  }
+}

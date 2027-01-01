@@ -8,6 +8,8 @@ This repository provides a reproducible, modular observability stack for monitor
 
 It is structured to evolve cleanly across deployment targets: starting with **Docker Compose on Linux VMs / bare-metal hosts** (with **zero Docker and zero Elastic credentials on the GPU node**) and expanding toward **Kubernetes (ECK, Helm, and NVIDIA GPU Operator)** and **Ansible/Terraform** automation.
 
+![18-Panel Kibana 9 Lens LLM and NVIDIA RTX 3060 Observability Dashboard](docs/images/kibana-llm-gpu-dashboard.png)
+
 ---
 
 ## Architecture Overview
@@ -70,13 +72,18 @@ Full 40-minute, 7-phase controlled study in [`docs/benchmarks-rtx3060.md`](docs/
 │   ├── architecture.md                         # End-to-end architecture & book chapter mapping
 │   ├── benchmarks-rtx3060.md                   # 7-phase controlled RTX 3060 tuning & observer-effect report
 │   └── collectors-comparison.md                # Fleet vs. OpenTelemetry vs. Beats + NVML vs. DCGM field notes
+├── benchmarks/
+│   ├── README.md                               # Methodology, hardware/model provenance & how to reproduce
+│   ├── run_benchmarks.py                       # Parameterized multi-phase LLM tuning harness
+│   └── results/                                # Sanitized raw RTX 3060 run CSV & summary JSON
 ├── deploy/
 │   ├── docker-compose/                         # Target 1: VMs / bare-metal Docker hosts (Elastic Stack 9.2.3)
 │   │   ├── elastic-stack/                      # Elasticsearch 9.2.3 + Kibana 9.2.3
-│   │   ├── fleet-agent/                        # Optional: Elastic Fleet Server + Elastic Agent (Ch. 7)
-│   │   ├── otel-collector/                     # Central OpenTelemetry Collector (zero-creds on GPU node, Ch. 11)
-│   │   ├── gpu-node/                           # llama-server, nvidia_gpu_exporter, dcgm-exporter CSV, Metricbeat 9.2.3
-│   │   └── logstash/                           # Logstash Grok pipeline for llama-server print_timing logs (Ch. 3)
+│   │   ├── metricbeat-central/                 # DEFAULT: Remote Prometheus pull (:8080/:9835/:9400/:9100), zero creds on GPU host
+│   │   ├── logstash/                           # DEFAULT: Logstash Grok pipeline for llama-server print_timing logs (Ch. 3)
+│   │   ├── otel-collector/                     # Alternative: Central OpenTelemetry Collector (RFC5424 syslog, Ch. 11)
+│   │   ├── fleet-agent/                        # Alternative: Elastic Fleet Server + Elastic Agent (Ch. 7)
+│   │   └── gpu-node/                           # llama-server baseline script, DCGM 4.10 CSV, optional local Metricbeat
 │   ├── kubernetes/                             # Target 2 (Roadmap): ECK, Helm, NVIDIA GPU Operator (Ch. 9)
 │   └── automation/                             # Target 3 (Roadmap): Ansible & Terraform provisioning
 ├── dashboards/
@@ -105,7 +112,7 @@ Full 40-minute, 7-phase controlled study in [`docs/benchmarks-rtx3060.md`](docs/
 2. **Start GPU telemetry and LLM inference** natively on your Linux GPU node (`llm-node-01`):
    - Primary GPU exporter for GeForce RTX: [`nvidia_gpu_exporter`](https://github.com/utkuozdemir/nvidia_gpu_exporter) on `:9835/metrics` (see `deploy/docker-compose/gpu-node/` for `start-llama-server.sh`, `rtx-counters.csv` for optional DCGM 4.10 A/B comparison, and `rsyslog` forwarding).
 3. **Connect metric & log collection** (pick your path):
-   - **Metricbeat 9.2.3 + Logstash Grok (Verified Reference Path — Chapters 3 & 5):** `deploy/docker-compose/gpu-node/metricbeat.yml` + `deploy/docker-compose/logstash/pipeline/llm-logs.conf` (zero Elastic credentials on the GPU node).
+   - **Central Metricbeat 9.2.3 + Logstash Grok (Default Verified Reference Path — Chapters 3 & 5):** `deploy/docker-compose/metricbeat-central/` (pulls `:8080`, `:9835`, `:9400`, `:9100` remotely — feeds all 18 dashboard panels with zero Elastic credentials on the GPU node) + `deploy/docker-compose/logstash/`.
    - **OpenTelemetry Collector (Chapter 11):** `deploy/docker-compose/otel-collector/` (Prometheus pull + RFC 5424 octet-counted syslog push).
    - **Elastic Agent + Fleet (Chapter 7):** `deploy/docker-compose/fleet-agent/` (UI-managed policies for larger GPU fleets).
 4. **Import the 18-panel Kibana dashboard** (`dashboards/kibana/llm-gpu-observability-dashboard.ndjson`) via **Stack Management -> Saved Objects -> Import**.

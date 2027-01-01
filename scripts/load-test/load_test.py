@@ -1,192 +1,215 @@
 #!/usr/bin/env python3
 """
-LLM Inference Load Generator for llama-server + Elastic Stack Observability Lab.
+Zero-dependency streaming LLM load generator for Elastic Stack observability demos.
+Measures true TTFT, TPOT (ms/token), Decode TPS, End-to-End TPS, and p50/p95 latencies
+across three phases: baseline, concurrency burst, and long-context stress.
 
-Generates 3 distinct traffic patterns against llama-server's OpenAI-compatible API
-so that Kibana dashboards show clear, educational telemetry transitions:
-  Phase 1 - Baseline:          Single sequential user (clean decode tok/s baseline)
-  Phase 2 - Concurrency Burst: Parallel requests > slot count (triggers queue/deferred & KV cache spike)
-  Phase 3 - Long Context:      Large prompts (highlights prefill compute vs decode memory bandwidth)
-
-Uses Python 3 standard library only (zero pip dependencies).
+Usage:
+  python3 scripts/load-test/load_test.py --url http://192.0.2.20:8080 --phase all
+  python3 scripts/load-test/load_test.py --url http://192.0.2.20:8080 --phase burst --concurrency 6 --csv burst.csv
 """
-
 import argparse
 import concurrent.futures
-import datetime
+import csv
 import json
+import math
+import statistics
 import sys
 import time
 import urllib.error
 import urllib.request
 
-
-SHORT_PROMPTS = [
-    "Explain in 5 concise bullet points why observability matters for distributed systems.",
-    "Compare Elasticsearch inverted indexes and B-trees in one short paragraph.",
-    "List 4 key metrics to monitor when running an LLM server locally.",
-    "Briefly explain the difference between prefill and decode phases in LLM inference.",
-]
-
-MEDIUM_PROMPTS = [
-    "Write a detailed engineering explanation of how Elasticsearch shards, replicas, and index lifecycle management work together to keep a cluster healthy under heavy metric ingestion.",
-    "Design a complete observability strategy combining metrics, logs, and traces for an AI inference microservice running on a single GPU node.",
-    "Explain KV cache memory consumption in transformer models, how context length and concurrency affect VRAM, and practical ways to tune llama.cpp server flags.",
+PROMPTS = [
+    "Write a concise Python token-bucket rate limiter with unit tests. No intro.",
+    "Write a Go HTTP middleware exposing Prometheus RED metrics. No intro.",
+    "Explain how Logstash Grok transforms raw inference timing logs into ECS fields in 120 words.",
+    "Write an Elasticsearch ILM policy JSON for 7-day hot / 30-day delete telemetry indices.",
+    "Explain why Flash Attention and q8_0 KV cache prevent OOM on 12 GB GPUs at long context.",
+    "Write a minimal systemd unit and rsyslog snippet for zero-credential log shipping.",
 ]
 
 
-def make_long_context_prompt(repeat_blocks: int = 18) -> str:
-    sample_log_block = (
-        "2026-12-19T10:15:01Z service=checkout-api host=node-03 level=WARN "
-        "latency_ms=482 status=200 db_pool_active=47 db_pool_max=50 "
-        "msg='Connection pool nearing saturation during flash sale traffic burst'\n"
-        "2026-12-19T10:15:02Z service=payment-gw host=node-02 level=ERROR "
-        "latency_ms=3012 status=504 upstream=stripe-eu retry=2 "
-        "msg='Upstream timeout while authorizing transaction tx_984210'\n"
-        "2026-12-19T10:15:03Z service=search-es host=es-01 level=INFO "
-        "heap_used_pct=78 gc_pause_ms=145 index=logs-app-2026.12.19 "
-        "msg='Old generation GC completed; indexing throughput steady at 14200 docs/s'\n"
-    )
-    logs = sample_log_block * repeat_blocks
+def percentile(vals, p):
+    if not vals:
+        return 0.0
+    s = sorted(vals)
+    k = (len(s) - 1) * (p / 100.0)
+    f = math.floor(k)
+    c = math.ceil(k)
+    if f == c:
+        return float(s[int(k)])
+    return float(s[f] * (c - k) + s[c] * (k - f))
+
+
+def make_long_prompt(target_tokens, seed):
+    n_lines = max(12, int(target_tokens / 72))
+    rows = [
+        f"2027-01-01T12:{i%60:02d}:{(i*7)%60:02d}Z host=llm-node seed={seed} seq={i} "
+        f"gpu_util={70+(i%30)} vram_mib={9500+(i%1800)} power_w={125+(i%45)} status=OK"
+        for i in range(n_lines)
+    ]
     return (
-        "Analyze the following production telemetry logs, identify the top 3 root-cause "
-        "hypotheses, and recommend concrete Elasticsearch alerts and Kibana visualizations:\n\n"
-        f"{logs}"
+        f"Analyze these {n_lines} GPU telemetry lines (seed={seed}). Report peak power_w and write a 10-line Python parser:\n\n"
+        + "\n".join(rows)
     )
 
 
-def now_str() -> str:
-    return datetime.datetime.now().strftime("%H:%M:%S")
-
-
-def send_chat_request(base_url: str, model: str, prompt: str, max_tokens: int, req_id: str) -> dict:
+def stream_request(base_url, model, prompt, max_tokens, phase, req_id, timeout=300):
     url = base_url.rstrip("/") + "/v1/chat/completions"
     payload = {
         "model": model,
         "messages": [
-            {"role": "system", "content": "You are a concise, technical SRE and Elastic Stack expert."},
+            {"role": "system", "content": "You are a concise senior systems engineer. Output direct technical answers."},
             {"role": "user", "content": prompt},
         ],
         "max_tokens": max_tokens,
-        "temperature": 0.7,
-        "stream": False,
+        "temperature": 0.2,
+        "stream": True,
+        "stream_options": {"include_usage": True},
     }
-    data = json.dumps(payload).encode("utf-8")
     req = urllib.request.Request(
         url,
-        data=data,
+        data=json.dumps(payload).encode("utf-8"),
         headers={"Content-Type": "application/json"},
         method="POST",
     )
-
     t0 = time.perf_counter()
+    ttft = None
+    chunks = 0
+    timings = {}
+    usage = {}
+    err = None
     try:
-        with urllib.request.urlopen(req, timeout=300) as resp:
-            body = json.loads(resp.read().decode("utf-8"))
-        elapsed = time.perf_counter() - t0
-        usage = body.get("usage", {})
-        prompt_toks = usage.get("prompt_tokens", 0)
-        comp_toks = usage.get("completion_tokens", 0)
-        tps = comp_toks / elapsed if elapsed > 0 and comp_toks else 0.0
-        print(
-            f"[{now_str()}] {req_id:<14} OK   {elapsed:6.2f}s | "
-            f"prompt={prompt_toks:4d} tok | gen={comp_toks:4d} tok | eff={tps:5.1f} tok/s"
-        )
-        return {"ok": True, "elapsed": elapsed, "prompt_tokens": prompt_toks, "completion_tokens": comp_toks}
-    except (urllib.error.URLError, TimeoutError, Exception) as exc:
-        elapsed = time.perf_counter() - t0
-        print(f"[{now_str()}] {req_id:<14} FAIL {elapsed:6.2f}s | {exc}", file=sys.stderr)
-        return {"ok": False, "elapsed": elapsed, "error": str(exc)}
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            for raw in resp:
+                line = raw.decode("utf-8", errors="ignore").strip()
+                if not line.startswith("data: "):
+                    continue
+                data = line[6:]
+                if data == "[DONE]":
+                    break
+                try:
+                    obj = json.loads(data)
+                except json.JSONDecodeError:
+                    continue
+                if obj.get("timings"):
+                    timings = obj["timings"]
+                if obj.get("usage"):
+                    usage = obj["usage"]
+                choices = obj.get("choices") or []
+                if choices:
+                    delta = choices[0].get("delta") or {}
+                    if delta.get("content") or delta.get("reasoning_content"):
+                        if ttft is None:
+                            ttft = time.perf_counter() - t0
+                        chunks += 1
+    except Exception as e:
+        err = str(e)
+
+    total_s = time.perf_counter() - t0
+    ttft_s = ttft if ttft is not None else total_s
+    gen_s = max(total_s - ttft_s, 1e-4)
+    prompt_toks = int(timings.get("prompt_n") or usage.get("prompt_tokens") or 0)
+    gen_toks = int(timings.get("predicted_n") or usage.get("completion_tokens") or chunks)
+    decode_tps = float(timings.get("predicted_per_second") or (gen_toks / gen_s if gen_toks > 0 else 0.0))
+    prefill_tps = float(timings.get("prompt_per_second") or (prompt_toks / max(ttft_s, 1e-4) if prompt_toks > 0 else 0.0))
+    e2e_tps = gen_toks / max(total_s, 1e-4) if gen_toks > 0 else 0.0
+    tpot_ms = (1000.0 / decode_tps) if decode_tps > 0 else 0.0
+
+    return {
+        "phase": phase,
+        "req_id": req_id,
+        "ok": err is None,
+        "error": err or "",
+        "prompt_tokens": prompt_toks,
+        "generated_tokens": gen_toks,
+        "ttft_s": round(ttft_s, 3),
+        "total_s": round(total_s, 3),
+        "tpot_ms": round(tpot_ms, 2),
+        "decode_tps": round(decode_tps, 2),
+        "prefill_tps": round(prefill_tps, 2),
+        "e2e_tps": round(e2e_tps, 2),
+    }
 
 
-def run_phase_baseline(args) -> None:
-    print(f"\n=== [{now_str()}] PHASE 1: BASELINE (1 sequential user) ===")
-    for i, prompt in enumerate(SHORT_PROMPTS, start=1):
-        send_chat_request(args.url, args.model, prompt, max_tokens=200, req_id=f"base-{i}")
-        time.sleep(2)
-
-
-def run_phase_burst(args) -> None:
+def print_summary(name, rows, wall_s):
+    ok = [r for r in rows if r["ok"]]
+    if not ok:
+        print(f"[{name}] ALL FAILED ({len(rows)} requests)")
+        return
+    ttfts = [r["ttft_s"] for r in ok]
+    decs = [r["decode_tps"] for r in ok]
+    e2es = [r["e2e_tps"] for r in ok]
+    tpots = [r["tpot_ms"] for r in ok]
+    tot_gen = sum(r["generated_tokens"] for r in ok)
+    agg_tps = tot_gen / max(wall_s, 1e-4)
     print(
-        f"\n=== [{now_str()}] PHASE 2: CONCURRENCY BURST "
-        f"({args.burst_workers} parallel workers, {args.burst_requests} total requests) ==="
+        f"\n=== {name} Summary ({len(ok)}/{len(rows)} OK, wall={wall_s:.2f}s, aggregate={agg_tps:.1f} tok/s) ===\n"
+        f"  TTFT (s):       p50={statistics.median(ttfts):.3f}  p95={percentile(ttfts, 95):.3f}  max={max(ttfts):.3f}\n"
+        f"  TPOT (ms/tok):  p50={statistics.median(tpots):.2f}   p95={percentile(tpots, 95):.2f}\n"
+        f"  Decode (tok/s): p50={statistics.median(decs):.2f}   min={min(decs):.2f}  max={max(decs):.2f}\n"
+        f"  E2E (tok/s):    p50={statistics.median(e2es):.2f}   (includes queue + prefill + decode)"
     )
-    with concurrent.futures.ThreadPoolExecutor(max_workers=args.burst_workers) as pool:
-        futures = []
-        for i in range(1, args.burst_requests + 1):
-            prompt = MEDIUM_PROMPTS[(i - 1) % len(MEDIUM_PROMPTS)]
-            futures.append(
-                pool.submit(
-                    send_chat_request,
-                    args.url,
-                    args.model,
-                    prompt,
-                    320,
-                    f"burst-{i:02d}",
-                )
-            )
-        for f in concurrent.futures.as_completed(futures):
-            f.result()
 
 
-def run_phase_long_context(args) -> None:
-    print(
-        f"\n=== [{now_str()}] PHASE 3: LONG CONTEXT STRESS "
-        f"({args.long_workers} parallel workers, large prompt prefill) ==="
-    )
-    long_prompt = make_long_context_prompt(repeat_blocks=args.long_blocks)
-    with concurrent.futures.ThreadPoolExecutor(max_workers=args.long_workers) as pool:
-        futures = [
-            pool.submit(
-                send_chat_request,
-                args.url,
-                args.model,
-                long_prompt,
-                250,
-                f"long-{i:02d}",
-            )
-            for i in range(1, args.long_workers * 2 + 1)
-        ]
-        for f in concurrent.futures.as_completed(futures):
-            f.result()
+def main():
+    ap = argparse.ArgumentParser(description="Streaming LLM load generator with TTFT/TPOT/p95 reporting")
+    ap.add_argument("--url", default="http://127.0.0.1:8080", help="Base URL of OpenAI-compatible LLM server")
+    ap.add_argument("--model", default="local-llm", help="Model name/alias")
+    ap.add_argument("--phase", choices=["baseline", "burst", "longctx", "all"], default="all")
+    ap.add_argument("--runs", type=int, default=4, help="Baseline sequential runs")
+    ap.add_argument("--concurrency", type=int, default=6, help="Burst parallel requests (triggers queueing when > --parallel)")
+    ap.add_argument("--max-tokens", type=int, default=350, help="Max output tokens per request")
+    ap.add_argument("--csv", default="", help="Optional path to save per-request CSV telemetry")
+    args = ap.parse_args()
 
+    all_rows = []
+    phases = ["baseline", "burst", "longctx"] if args.phase == "all" else [args.phase]
 
-def main() -> None:
-    parser = argparse.ArgumentParser(description="Load generator for llama-server Kibana observability demo")
-    parser.add_argument("--url", default="http://127.0.0.1:8080", help="llama-server base URL")
-    parser.add_argument("--model", default="local-model", help="Model name passed to OpenAI API")
-    parser.add_argument("--pause", type=int, default=20, help="Cooldown seconds between phases (makes charts clearer)")
-    parser.add_argument("--burst-workers", type=int, default=6, help="Parallel workers in Phase 2 (> --parallel slots)")
-    parser.add_argument("--burst-requests", type=int, default=12, help="Total requests in Phase 2")
-    parser.add_argument("--long-workers", type=int, default=3, help="Parallel workers in Phase 3")
-    parser.add_argument("--long-blocks", type=int, default=18, help="Repetition count for synthetic long log context")
-    parser.add_argument(
-        "--phase",
-        choices=["all", "baseline", "burst", "long"],
-        default="all",
-        help="Run all phases or a single phase",
-    )
-    args = parser.parse_args()
+    for ph in phases:
+        if ph == "baseline":
+            print(f"\n>>> Phase: BASELINE ({args.runs} sequential streaming requests)")
+            t0 = time.perf_counter()
+            rows = []
+            for i in range(args.runs):
+                r = stream_request(args.url, args.model, PROMPTS[i % len(PROMPTS)], args.max_tokens, "baseline", i + 1)
+                print(f"  req {i+1}: TTFT={r['ttft_s']}s  decode={r['decode_tps']} tok/s  TPOT={r['tpot_ms']} ms  e2e={r['e2e_tps']} tok/s")
+                rows.append(r)
+            print_summary("BASELINE", rows, time.perf_counter() - t0)
+            all_rows.extend(rows)
 
-    print(f"Target llama-server: {args.url}")
-    print(f"Start time:          {now_str()}")
+        elif ph == "burst":
+            print(f"\n>>> Phase: CONCURRENCY BURST ({args.concurrency} simultaneous requests)")
+            t0 = time.perf_counter()
+            with concurrent.futures.ThreadPoolExecutor(max_workers=args.concurrency) as ex:
+                futs = [
+                    ex.submit(stream_request, args.url, args.model, PROMPTS[i % len(PROMPTS)], args.max_tokens, "burst", i + 1)
+                    for i in range(args.concurrency)
+                ]
+                rows = [f.result() for f in futs]
+            for r in rows:
+                print(f"  req {r['req_id']}: TTFT={r['ttft_s']}s  decode={r['decode_tps']} tok/s  e2e={r['e2e_tps']} tok/s")
+            print_summary("BURST", rows, time.perf_counter() - t0)
+            all_rows.extend(rows)
 
-    if args.phase in ("all", "baseline"):
-        run_phase_baseline(args)
-        if args.phase == "all":
-            print(f"[{now_str()}] Cooldown {args.pause}s for clear visual separation in Kibana...")
-            time.sleep(args.pause)
+        elif ph == "longctx":
+            print("\n>>> Phase: LONG CONTEXT SWEEP (2K -> 8K -> 16K tokens)")
+            t0 = time.perf_counter()
+            rows = []
+            for idx, ctx in enumerate([2000, 8000, 16000]):
+                pr = make_long_prompt(ctx, seed=f"longctx_{ctx}_{idx}")
+                r = stream_request(args.url, args.model, pr, 220, f"longctx_{ctx}", idx + 1)
+                print(f"  ctx~{ctx} (prompt={r['prompt_tokens']} tok): TTFT={r['ttft_s']}s  prefill={r['prefill_tps']} tok/s  decode={r['decode_tps']} tok/s")
+                rows.append(r)
+            print_summary("LONG CONTEXT", rows, time.perf_counter() - t0)
+            all_rows.extend(rows)
 
-    if args.phase in ("all", "burst"):
-        run_phase_burst(args)
-        if args.phase == "all":
-            print(f"[{now_str()}] Cooldown {args.pause}s for clear visual separation in Kibana...")
-            time.sleep(args.pause)
-
-    if args.phase in ("all", "long"):
-        run_phase_long_context(args)
-
-    print(f"\n[{now_str()}] Load test finished. Inspect the time window in Kibana!")
+    if args.csv and all_rows:
+        with open(args.csv, "w", newline="") as f:
+            w = csv.DictWriter(f, fieldnames=list(all_rows[0].keys()))
+            w.writeheader()
+            w.writerows(all_rows)
+        print(f"\nSaved {len(all_rows)} rows to {args.csv}")
 
 
 if __name__ == "__main__":
