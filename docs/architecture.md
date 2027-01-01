@@ -69,7 +69,7 @@ flowchart LR
 | **Ch. 1 & 2** | Introduction & Installation of Elastic Stack Components | Docker Compose cluster setup (`deploy/docker-compose/elastic-stack/`), security, heap & disk watermark tuning |
 | **Ch. 3** | Data Processing and Transformation with Logstash | Grok pipeline (`deploy/docker-compose/logstash/pipeline/llm-logs.conf`) turning `llama-server` `print_timing` logs into typed `llm.decode_tps`, `llm.prefill_tps`, `llm.stream_tg_3s_tps`, and token counts |
 | **Ch. 4** | Data Visualization and Analysis with Kibana | 18-panel dual-dataview Lens dashboard (`dashboards/kibana/llm-gpu-observability-dashboard.ndjson`) with 6 Range-MAX KPIs |
-| **Ch. 5** | Collecting Data from Diverse Sources with Beats | Remote Prometheus scraping via Metricbeat 9.2.3 (`deploy/docker-compose/gpu-node/metricbeat.yml`, `--strict.perms=false`, `setup.ilm.enabled: true`) |
+| **Ch. 5** | Collecting Data from Diverse Sources with Beats | Remote Prometheus scraping via central Metricbeat 9.2.3 (`deploy/docker-compose/metricbeat-central/metricbeat.yml`, `--strict.perms=false`, `setup.ilm.enabled: true`) |
 | **Ch. 6** | Security Monitoring with Elastic Stack | Optional abuse / rate-spike detection on exposed inference endpoints |
 | **Ch. 7** | Centralized Agent Management with Elastic Fleet | Optional Fleet Server + Elastic Agent policies (`deploy/docker-compose/fleet-agent/`) |
 | **Ch. 8** | Application Monitoring with Elastic Stack | Structured application telemetry, Prometheus scraping, and error tracking |

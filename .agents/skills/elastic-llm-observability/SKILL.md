@@ -93,7 +93,7 @@ Choose the right exporter for the actual GPU SKU (verified in
 
 #### Collector Layer (Pick One)
 1. **Option 1 — Verified Reference Path: Remote Metricbeat 9.2.3 + Logstash Grok (Ch. 3 & 5):**
-   - Config: `deploy/docker-compose/gpu-node/metricbeat.yml` +
+   - Config: `deploy/docker-compose/metricbeat-central/` +
      `deploy/docker-compose/logstash/pipeline/llm-logs.conf`
    - Zero Elastic credentials on the GPU host: Metricbeat pulls HTTP `/metrics`
      every 5s, while `journald` (`ForwardToSyslog=yes`) + `rsyslog` pushes

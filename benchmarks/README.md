@@ -40,8 +40,10 @@ python3 benchmarks/run_benchmarks.py \
   --out-dir ./my-gpu-results
 ```
 
-### Option B — Full Automated 7-Phase Suite (SSH + `systemd` Control on a Linux GPU Node)
-Reproduces the full multi-configuration A/B suite (requires passwordless SSH + `sudo systemctl` on your GPU host):
+### Option B — Full Automated 7-Phase Suite (50 Runs, SSH + `systemd` Control on a Linux GPU Node)
+Reproduces all 7 phases (1 through 7, including Phase 2B `f16 -fa off` OOM test and Phase 7 live 3,200-token game generation).
+
+> **Safety notice:** Full SSH mode temporarily reconfigures `--service-name` (default `llama-server.service`) via `sudo tee` between phases. Before making any change, `run_benchmarks.py` automatically backs up your existing unit file to `/tmp/<service>.bak.<timestamp>` and restores it in a `try/finally` block (even on `Ctrl+C` or OOM). Every run is flushed immediately to `runs.csv`. If you run a production inference service on the host, test with `--client-only` first or pass a dedicated `--service-name llama-benchmark.service`.
 
 ```bash
 python3 benchmarks/run_benchmarks.py \

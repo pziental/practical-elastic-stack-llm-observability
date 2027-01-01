@@ -50,13 +50,13 @@ With `--moe-cache-fit`, every MiB allocated to the KV cache buffer directly trad
 - **Bonus Real-World Incident — Silent GPU Fallback:** A missing `cudart` path in `LD_LIBRARY_PATH` caused `llama-server` to boot cleanly (`HTTP 200 /health`) while silently falling back to CPU-only (**3.56 tok/s**, `VRAM = 1 MiB`, `GPU Util = 0%`). HTTP healthchecks stayed green; only GPU + Elastic observability exposed the 20× collapse immediately.
 
 ### Tweak 4: Concurrency Scaling (`--parallel 4` — Subagents / Small Team)
-- `c=1` single user on `--parallel 4`: **71.48 tok/s** (TTFT `0.67 s`).
-- `c=4` simultaneous requests: **129.5 tok/s aggregate (+81% GPU efficiency)**, `35.1 tok/s` per-slot median, 13.9 s wall time.
+- `c=1` single user on `--parallel 4`: **71.48 tok/s** decode (`63.69 tok/s` end-to-end wall-clock for 400 tokens in `6.28 s`, TTFT `0.67 s`).
+- `c=4` simultaneous requests: **129.5 tok/s aggregate wall-clock throughput** (**+81% vs. single-slot decode, +103% vs. single-request end-to-end wall-clock**), `35.1 tok/s` per-slot median, `13.9 s` wall time.
 - `c=6` burst (4 active + 2 deferred): **118.2 tok/s aggregate**, `requests_deferred = 2`, max TTFT spikes to **12.86 s** — proving why `requests_deferred` is the primary capacity-planning alert metric.
 
 ### Tweak 5: Dense 7B vs. 35B-A3B MoE — Why Larger MoE Runs Faster *and* Cooler
-- `Qwen2.5-7B` (Dense, 4.4 GB, 100% VRAM): **66.22 tok/s**, `88.3%` avg memory controller saturation, hits **170.16 W** TDP with **11 `sw_power_cap=1` throttling events** (`68.6°C`).
-- `Qwen4-35B-A3B` (MoE, 33.5 GB, 3B active params, `--moe-cache-fit`): **71.07 tok/s (+7.3% faster)**, **143.6 W max (-26.6 W cooler)**, **0 `sw_power_cap` events** (`66.8°C`).
+- `Qwen2.5-7B` (Dense, 4.4 GB, 100% VRAM): **66.22 tok/s**, `88.3%` avg memory controller saturation, hits **170.16 W** TDP with **`sw_power_cap=1` across 11 consecutive 3-second polling samples** (`68.6°C`).
+- `Qwen4-35B-A3B` (MoE, 33.5 GB, 3B active params, `--moe-cache-fit`): **71.07 tok/s (+7.3% faster)**, **143.6 W max (-26.6 W cooler)**, **0 `sw_power_cap` samples** (`66.8°C`).
 
 ---
 

@@ -11,7 +11,7 @@ Ziental:
 | Multi-node cluster, TLS, security | **Ch. 2** | Hardening `elasticsearch.yml` beyond lab HTTP mode |
 | Log parsing, grok, ECS enrichment | **Ch. 3** | `deploy/docker-compose/logstash/pipeline/llm-logs.conf` or Ingest Pipelines |
 | Kibana Lens charts, controls, alerts | **Ch. 4** | Building and exporting `dashboards/kibana/` |
-| Metricbeat & Filebeat setup | **Ch. 5** | `deploy/docker-compose/gpu-node/metricbeat.yml` |
+| Metricbeat & Filebeat setup | **Ch. 5** | `deploy/docker-compose/metricbeat-central/metricbeat.yml` |
 | API abuse & rate-spike detection | **Ch. 6** | Detecting suspicious request bursts on exposed LLM endpoints |
 | Elastic Fleet & Elastic Agent UI | **Ch. 7** | `deploy/docker-compose/fleet-agent/` |
 | Scraping Prometheus `/metrics` | **Ch. 8** | `use_types: true`, `rate_counters: true` for LLM + GPU exporters |
