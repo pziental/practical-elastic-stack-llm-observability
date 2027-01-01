@@ -1,12 +1,18 @@
 #!/usr/bin/env python3
 """
-Parameterized LLM Observability & Tuning Benchmark Harness.
+Parameterized 7-Phase LLM Observability & Tuning Benchmark Harness (50 runs total).
 Supports two modes:
   1. --client-only : Runs repeatable soak, context-scaling, and concurrency-burst tests
-     against any running OpenAI-compatible server (no SSH required).
-  2. Full 7-phase mode (--ssh-host + model paths): Automates systemd reconfigurations on
-     a Linux GPU node (Thermal Soak, q8_0+fa vs f16-fa, --cpu-moe, --parallel 4,
-     -c 16K/64K/128K, Dense 7B vs MoE, and Observer Effect audit).
+     against any running OpenAI-compatible server (no SSH / no systemd changes).
+  2. Full 7-phase mode (--ssh-host + model paths): Reproduces all 7 phases from the
+     RTX 3060 study (1: Thermal Soak, 2A: q8_0+fa, 2B: f16-fa w/ OOM handling,
+     3: --cpu-moe, 4: --parallel 4 c=1/4/6, 5A: -c 16K, 5B: -c 128K, 6: Dense 7B,
+     7: Restored MoE + live 3,200-token game generation).
+
+Safety guarantees in full SSH mode:
+  - Backs up existing /etc/systemd/system/llama-server.service before modifying it.
+  - Always restores the original systemd unit in a try/finally block (even on Ctrl+C / OOM).
+  - Flushes every completed run immediately to runs.csv so partial runs are never lost.
 
 Zero external dependencies (Python 3 standard library only).
 """
@@ -15,7 +21,6 @@ import concurrent.futures
 import csv
 import json
 import os
-import statistics
 import subprocess
 import time
 import urllib.request
@@ -30,6 +35,27 @@ PROMPTS = [
     "Write a Python script using only standard library to detect thermal throttling anomalies in time-series CSV telemetry. No intro text.",
     "Write a Linux systemd service unit and rsyslog RainerScript config for zero-credential octet-counted RFC5424 log shipping. No intro text.",
     "Implement a deterministic A/B benchmark harness in Python that computes p50, p95, throughput tok/s, and exports Markdown tables. No intro text.",
+]
+
+GAME_PROMPT = (
+    "Create a complete, single-file HTML5 Canvas 2D arcade game called 'Elastic Stack Defender' where the player "
+    "controls an Elasticsearch Cluster Shield intercepting incoming bursts of telemetry packets, thermal spikes, "
+    "and OOM meteors while collecting KV-Cache power-ups. Include procedural Web Audio API sound effects, deltaTime "
+    "game loop, progressive waves, HUD with localStorage high score, start screen and game over screen. "
+    "Output ONLY complete valid HTML with zero placeholders."
+)
+
+CSV_FIELDS = [
+    "phase",
+    "run_index",
+    "target_ctx",
+    "prompt_tokens",
+    "generated_tokens",
+    "ttft_s",
+    "total_s",
+    "decode_tps",
+    "prefill_tps",
+    "note",
 ]
 
 
@@ -144,6 +170,24 @@ def snapshot_gpu(ssh_host):
     }
 
 
+def backup_systemd_unit(ssh_host, service_name):
+    bak_path = f"/tmp/{service_name}.bak.{int(time.time())}"
+    cmd = f"if [ -f /etc/systemd/system/{service_name} ]; then sudo cp /etc/systemd/system/{service_name} {bak_path} && echo {bak_path}; else echo NONE; fi"
+    out = ssh_run(ssh_host, cmd, timeout=30)
+    return None if out == "NONE" else out
+
+
+def restore_systemd_unit(ssh_host, service_name, bak_path):
+    if not bak_path:
+        return
+    print(f"[{utc_now()}] Restoring original /etc/systemd/system/{service_name} from {bak_path} ...", flush=True)
+    ssh_run(
+        ssh_host,
+        f"sudo cp {bak_path} /etc/systemd/system/{service_name} && sudo systemctl daemon-reload && sudo systemctl restart {service_name}",
+        timeout=90,
+    )
+
+
 def configure_server(args, exec_args, label):
     env_line = f'Environment="LD_LIBRARY_PATH={args.cuda_lib_dir}"\n' if args.cuda_lib_dir else ""
     unit = f"""[Unit]
@@ -167,9 +211,9 @@ WantedBy=multi-user.target
 """
     ssh_run(
         args.ssh_host,
-        "cat << 'EOF' | sudo tee /etc/systemd/system/llama-server.service > /dev/null\n"
+        f"cat << 'EOF' | sudo tee /etc/systemd/system/{args.service_name} > /dev/null\n"
         + unit
-        + "EOF\nsudo systemctl daemon-reload && sudo systemctl restart llama-server",
+        + f"EOF\nsudo systemctl daemon-reload && sudo systemctl restart {args.service_name}",
         timeout=60,
     )
     t0 = time.time()
@@ -191,12 +235,13 @@ WantedBy=multi-user.target
 
 
 def main():
-    ap = argparse.ArgumentParser(description="Reproducible LLM Observability & Tuning Benchmark Harness")
+    ap = argparse.ArgumentParser(description="Reproducible 7-Phase LLM Observability & Tuning Benchmark Harness")
     ap.add_argument("--url", default="http://127.0.0.1:8080", help="OpenAI-compatible server base URL")
     ap.add_argument("--model", default="local-llm", help="Model alias")
     ap.add_argument("--client-only", action="store_true", help="Run soak + context + burst without SSH server restarts")
     ap.add_argument("--ssh-host", default="", help="SSH host alias for full 7-phase systemd automation")
-    ap.add_argument("--service-user", default="ubuntu", help="Linux user running llama-server.service")
+    ap.add_argument("--service-name", default="llama-server.service", help="systemd unit to manage (backed up & restored in finally)")
+    ap.add_argument("--service-user", default="ubuntu", help="Linux user running llama-server")
     ap.add_argument("--llama-bin", default="/opt/llama.cpp/llama-server")
     ap.add_argument("--cuda-lib-dir", default="", help="Colon-separated LD_LIBRARY_PATH dirs (include cudart!)")
     ap.add_argument("--model-moe", default="", help="Path to large MoE GGUF model on GPU host")
@@ -205,51 +250,116 @@ def main():
     args = ap.parse_args()
 
     os.makedirs(args.out_dir, exist_ok=True)
-    csv_rows = []
-
-    def record(phase, idx, r, target_ctx=0):
-        row = {"phase": phase, "run_index": idx, "target_ctx": target_ctx, **r}
-        csv_rows.append(row)
-        print(f"  [{phase} #{idx}] prompt={r['prompt_tokens']} gen={r['generated_tokens']} decode={r['decode_tps']} tok/s prefill={r['prefill_tps']} tok/s TTFT={r['ttft_s']}s", flush=True)
-
-    if args.client_only or not args.ssh_host:
-        print(f"[{utc_now()}] Running CLIENT-ONLY suite against {args.url}")
-        for i in range(6):
-            record("soak", i + 1, call_completion(args.url, args.model, PROMPTS[i % len(PROMPTS)], 600))
-        for idx, ctx in enumerate([2000, 8000, 16000], 1):
-            record("context_sweep", idx, call_completion(args.url, args.model, make_long_prompt(ctx, f"c_{ctx}"), 220), ctx)
-        with concurrent.futures.ThreadPoolExecutor(max_workers=4) as ex:
-            futs = [ex.submit(call_completion, args.url, args.model, PROMPTS[i], 350) for i in range(4)]
-            for idx, f in enumerate(futs, 1):
-                record("concurrency_4", idx, f.result())
-    else:
-        base_moe = f"-m {args.model_moe} --alias {args.model} --host 0.0.0.0 --port 8080 -c 65536 --parallel 1 -ctk q8_0 -ctv q8_0 -fa on --jinja -ngl 99 --moe-cache-fit --metrics"
-        phases = [
-            ("phase1_thermal_soak", base_moe, lambda: [record("phase1_thermal_soak", i + 1, call_completion(args.url, args.model, PROMPTS[i % len(PROMPTS)], 850)) for i in range(12)]),
-            ("phase2a_ctx_q8_fa_on", None, lambda: [record("phase2a_ctx_q8_fa_on", i + 1, call_completion(args.url, args.model, make_long_prompt(c, f"q8_{c}"), 220), c) for i, c in enumerate([2000, 8000, 16000, 32000, 56000])]),
-            ("phase3_cpu_moe", f"-m {args.model_moe} --alias {args.model} --host 0.0.0.0 --port 8080 -c 65536 --parallel 1 -ctk q8_0 -ctv q8_0 -fa on --jinja -ngl 99 --cpu-moe --metrics", lambda: [record("phase3_cpu_moe", i + 1, call_completion(args.url, args.model, PROMPTS[i], 260)) for i in range(4)]),
-            ("phase4_parallel_4", f"-m {args.model_moe} --alias {args.model} --host 0.0.0.0 --port 8080 -c 65536 --parallel 4 -ctk q8_0 -ctv q8_0 -fa on --jinja -ngl 99 --moe-cache-fit --metrics", lambda: [
-                record("phase4_c1", 1, call_completion(args.url, args.model, PROMPTS[0], 400)),
-                *[record("phase4_c4", idx + 1, r) for idx, r in enumerate(concurrent.futures.ThreadPoolExecutor(4).map(lambda p: call_completion(args.url, args.model, p, 450), PROMPTS[:4]))],
-                *[record("phase4_c6_burst", idx + 1, r) for idx, r in enumerate(concurrent.futures.ThreadPoolExecutor(6).map(lambda p: call_completion(args.url, args.model, p, 400), PROMPTS[:6]))],
-            ]),
-            ("phase5a_ctx_16k", base_moe.replace("-c 65536", "-c 16384"), lambda: [record("phase5a_ctx_16k", i + 1, call_completion(args.url, args.model, PROMPTS[i], 600)) for i in range(4)]),
-            ("phase5b_ctx_128k", base_moe.replace("-c 65536", "-c 131072"), lambda: [record("phase5b_ctx_128k", i + 1, call_completion(args.url, args.model, PROMPTS[i], 600)) for i in range(4)]),
-            ("phase6_dense_7b", f"-m {args.model_dense} --alias dense-7b --host 0.0.0.0 --port 8080 -c 32768 --parallel 1 -ctk q8_0 -ctv q8_0 -fa on --jinja -ngl 99 --metrics", lambda: [record("phase6_dense_7b", i + 1, call_completion(args.url, "dense-7b", PROMPTS[i], 700)) for i in range(5)]),
-        ]
-        for label, cfg, fn in phases:
-            if cfg:
-                configure_server(args, cfg, label)
-            fn()
-        configure_server(args, base_moe, "restore-optimal-moe")
-
     csv_path = os.path.join(args.out_dir, "runs.csv")
-    if csv_rows:
-        with open(csv_path, "w", newline="") as f:
-            w = csv.DictWriter(f, fieldnames=list(csv_rows[0].keys()))
-            w.writeheader()
-            w.writerows(csv_rows)
-        print(f"\nSaved {len(csv_rows)} runs to {csv_path}")
+    csv_file = open(csv_path, "w", newline="")
+    writer = csv.DictWriter(csv_file, fieldnames=CSV_FIELDS)
+    writer.writeheader()
+    csv_file.flush()
+    run_count = [0]
+
+    def record(phase, idx, r, target_ctx=0, note=""):
+        row = {"phase": phase, "run_index": idx, "target_ctx": target_ctx, **r, "note": note}
+        writer.writerow(row)
+        csv_file.flush()
+        run_count[0] += 1
+        print(
+            f"  [{phase} #{idx}] prompt={r['prompt_tokens']} gen={r['generated_tokens']} "
+            f"decode={r['decode_tps']} tok/s prefill={r['prefill_tps']} tok/s TTFT={r['ttft_s']}s {note}".rstrip(),
+            flush=True,
+        )
+
+    bak_path = None
+    try:
+        if args.client_only or not args.ssh_host:
+            print(f"[{utc_now()}] Running CLIENT-ONLY suite against {args.url}")
+            for i in range(6):
+                record("soak", i + 1, call_completion(args.url, args.model, PROMPTS[i % len(PROMPTS)], 600))
+            for idx, ctx in enumerate([2000, 8000, 16000], 1):
+                record("context_sweep", idx, call_completion(args.url, args.model, make_long_prompt(ctx, f"c_{ctx}"), 220), ctx)
+            with concurrent.futures.ThreadPoolExecutor(max_workers=4) as ex:
+                futs = [ex.submit(call_completion, args.url, args.model, PROMPTS[i], 350) for i in range(4)]
+                for idx, f in enumerate(futs, 1):
+                    record("concurrency_4", idx, f.result())
+        else:
+            bak_path = backup_systemd_unit(args.ssh_host, args.service_name)
+            print(f"[{utc_now()}] Backed up {args.service_name} -> {bak_path}", flush=True)
+
+            base_moe = (
+                f"-m {args.model_moe} --alias {args.model} --host 0.0.0.0 --port 8080 "
+                "-c 65536 --parallel 1 -ctk q8_0 -ctv q8_0 -fa on --jinja -ngl 99 --moe-cache-fit --metrics"
+            )
+
+            # Phase 1: Thermal Soak (12 runs)
+            configure_server(args, base_moe, "phase1-thermal-soak")
+            for i in range(12):
+                record("phase1_thermal_soak_moe_optimized", i + 1, call_completion(args.url, args.model, PROMPTS[i % len(PROMPTS)], 850))
+
+            # Phase 2A: Context Scaling q8_0 + -fa on (5 runs)
+            for idx, ctx in enumerate([2000, 8000, 16000, 32000, 56000], 1):
+                record("phase2a_context_scaling_q8_fa_on", idx, call_completion(args.url, args.model, make_long_prompt(ctx, f"q8_{ctx}"), 220), ctx)
+
+            # Phase 2B: Default f16 + -fa off (up to 4 runs, records OOM/timeout cleanly)
+            f16_moe = base_moe.replace("-ctk q8_0 -ctv q8_0 -fa on", "-ctk f16 -ctv f16 -fa off")
+            configure_server(args, f16_moe, "phase2b-f16-fa-off")
+            for idx, ctx in enumerate([2000, 8000, 16000, 32000], 1):
+                try:
+                    r = call_completion(args.url, args.model, make_long_prompt(ctx, f"f16_{ctx}"), 220)
+                    record("phase2b_context_scaling_f16_fa_off", idx, r, ctx)
+                except Exception as e:
+                    record(
+                        "phase2b_context_scaling_f16_fa_off",
+                        idx,
+                        {"prompt_tokens": 0, "generated_tokens": 0, "ttft_s": 0, "total_s": 0, "decode_tps": 0, "prefill_tps": 0},
+                        ctx,
+                        note=f"CUDA OOM / failure: {e}",
+                    )
+                    break
+
+            # Phase 3: Naive --cpu-moe Offload (4 runs)
+            configure_server(args, base_moe.replace("--moe-cache-fit", "--cpu-moe"), "phase3-cpu-moe")
+            for i in range(4):
+                record("phase3_cpu_moe_bottleneck", i + 1, call_completion(args.url, args.model, PROMPTS[i], 260))
+
+            # Phase 4: Concurrency --parallel 4 (c=1, c=4, c=6 -> 11 runs)
+            configure_server(args, base_moe.replace("--parallel 1", "--parallel 4"), "phase4-parallel-4")
+            record("phase4_c1", 1, call_completion(args.url, args.model, PROMPTS[0], 400))
+            with concurrent.futures.ThreadPoolExecutor(max_workers=4) as ex:
+                for idx, r in enumerate(ex.map(lambda p: call_completion(args.url, args.model, p, 450), PROMPTS[:4]), 1):
+                    record("phase4_c4", idx, r)
+            with concurrent.futures.ThreadPoolExecutor(max_workers=6) as ex:
+                for idx, r in enumerate(ex.map(lambda p: call_completion(args.url, args.model, p, 400), PROMPTS[:6]), 1):
+                    record("phase4_c6_burst", idx, r)
+
+            # Phase 5A: Context Alloc -c 16K (4 runs)
+            configure_server(args, base_moe.replace("-c 65536", "-c 16384"), "phase5a-ctx-16k")
+            for i in range(4):
+                record("phase5a_ctx_alloc_16k", i + 1, call_completion(args.url, args.model, PROMPTS[i], 600))
+
+            # Phase 5B: Context Alloc -c 128K (4 runs)
+            configure_server(args, base_moe.replace("-c 65536", "-c 131072"), "phase5b-ctx-128k")
+            for i in range(4):
+                record("phase5b_ctx_alloc_128k", i + 1, call_completion(args.url, args.model, PROMPTS[i], 600))
+
+            # Phase 6: Dense 7B 100% VRAM (5 runs)
+            dense_args = (
+                f"-m {args.model_dense} --alias dense-7b --host 0.0.0.0 --port 8080 "
+                "-c 32768 --parallel 1 -ctk q8_0 -ctv q8_0 -fa on --jinja -ngl 99 --metrics"
+            )
+            configure_server(args, dense_args, "phase6-dense-7b")
+            for i in range(5):
+                record("phase6_dense_7b_vram", i + 1, call_completion(args.url, "dense-7b", PROMPTS[i], 700))
+
+            # Phase 7: Restore Optimal MoE + Live 3,200-token Game Generation (1 run -> 50 runs total)
+            configure_server(args, base_moe, "phase7-live-game-gen")
+            record("phase7_live_game_gen", 1, call_completion(args.url, args.model, GAME_PROMPT, 3200), note="Restored optimal MoE 64K")
+    finally:
+        csv_file.close()
+        if bak_path and args.ssh_host:
+            try:
+                restore_systemd_unit(args.ssh_host, args.service_name, bak_path)
+            except Exception as e:
+                print(f"WARNING: failed to auto-restore {args.service_name} from {bak_path}: {e}", flush=True)
+        print(f"\nSaved {run_count[0]} runs to {csv_path}")
 
 
 if __name__ == "__main__":

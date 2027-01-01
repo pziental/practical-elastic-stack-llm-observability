@@ -18,4 +18,4 @@ services:
 networks:
   elastic-net:
     external: true
-    name: elastic-stack_elastic
+    name: elastic-observability
