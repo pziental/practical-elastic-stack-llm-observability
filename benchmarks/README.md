@@ -22,10 +22,10 @@ This directory contains the exact harness and sanitized raw measurements behind 
 - **Phase 2A vs. 2B two-variable note:** Phase 2 compared our optimized long-context profile (`-ctk q8_0 -ctv q8_0 -fa on`) against unoptimized `llama-server` defaults (`-ctk f16 -ctv f16 -fa off`) to measure end-to-end impact on a 12 GB GPU. Isolating `f16 + -fa on` as a separate 4-cell ablation is an easy follow-up with `run_benchmarks.py`.
 - **`sw_power_cap` sampling definition:** The `11` hits reported in Phase 6 (Dense 7B) represent **11 consecutive 3-second NVML telemetry polling samples** where `nvidia_smi_clocks_event_reasons_sw_power_cap == 1` across the 5 sequential runs (not 11 separate `0 -> 1` transitions).
 
-## Included Raw Data
+## Included Raw Data (Archived Reference Run)
 
-- [`results/rtx3060-runs.csv`](results/rtx3060-runs.csv) — Per-request measurements (`phase`, `run_index`, `target_ctx`, `prompt_tokens`, `generated_tokens`, `ttft_s`, `total_s`, `decode_tps`, `prefill_tps`) across all 7 phases.
-- [`results/rtx3060-summary.json`](results/rtx3060-summary.json) — Aggregated phase summaries (median/min/max `tok/s`, GPU/memory util, VRAM, power, temperature, throttling sample counts, host load, and Observer Effect RSS/CPU).
+- [`results/rtx3060-runs.csv`](results/rtx3060-runs.csv) — Per-request measurements (`phase`, `run_index`, `target_ctx`, `prompt_tokens`, `generated_tokens`, `ttft_s`, `total_s`, `decode_tps`, `prefill_tps`, `note`) across all 7 phases (50 rows: 49 completed runs + 1 recorded 32K CUDA OOM; the 3 partial Phase 2B rows before OOM leave `total_s` blank because only TTFT/prefill/decode were recovered from runner logs).
+- [`results/rtx3060-summary.json`](results/rtx3060-summary.json) — Archived phase summaries (Phases 1–6 + Phase 7 live game generation + Observer Effect RSS/CPU telemetry from the original RTX 3060 run). Note: `run_benchmarks.py` generates a newer `summary.json` schema that splits Phase 4 into separate `phase4_c1`, `phase4_c4`, and `phase4_c6_burst` wall-clock groups.
 
 ## Running on Your Own GPU
 

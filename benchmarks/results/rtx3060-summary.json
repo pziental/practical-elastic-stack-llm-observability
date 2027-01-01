@@ -179,6 +179,59 @@
         "host_load1_max": 1.43,
         "host_ram_used_max_mb": 2419
       }
+    },
+    "phase7_live_game_gen": {
+      "restored_utc": "2026-12-31T22:42:47Z",
+      "game_gen": {
+        "prompt_tokens": 134,
+        "cache_tokens": 0,
+        "generated_tokens": 3200,
+        "ttft_s": 0.877,
+        "total_s": 47.19,
+        "decode_tps": 69.18,
+        "prefill_tps": 156.03
+      },
+      "gpu_summary": {
+        "n": 1,
+        "decode_tps_median": 69.18,
+        "decode_tps_min": 69.18,
+        "decode_tps_max": 69.18,
+        "prefill_tps_median": 156.03,
+        "ttft_s_median": 0.877,
+        "total_generated_tokens": 3200,
+        "gpu_temp_max_c": 64.47,
+        "gpu_power_max_w": 141.21,
+        "gpu_power_avg_w": 131.5,
+        "vram_max_mib": 10879.0,
+        "gpu_util_avg_pct": 90.8,
+        "mem_util_avg_pct": 70.4,
+        "sm_clock_avg_mhz": 1906.0,
+        "sw_power_cap_hits": 0,
+        "hw_thermal_hits": 0,
+        "host_load1_max": 1.3,
+        "host_ram_used_max_mb": 22608
+      }
+    }
+  },
+  "schema": "archived-rtx3060-v1",
+  "observer_effect_rss_mb": {
+    "nvidia_gpu_exporter": {
+      "rss_mb": 24.6,
+      "cpu_pct": 0.2,
+      "metrics": 103
+    },
+    "prometheus_node_exporter": {
+      "rss_mb": 25.4,
+      "cpu_pct": 1.4
+    },
+    "rsyslogd": {
+      "rss_mb": 5.8,
+      "cpu_pct": 0.0
+    },
+    "dcgm_exporter_plus_hostengine": {
+      "rss_mb": 575.3,
+      "cpu_pct": 1.4,
+      "metrics_on_rtx3060": 16
     }
   }
 }

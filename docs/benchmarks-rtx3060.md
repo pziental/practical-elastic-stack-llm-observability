@@ -25,7 +25,7 @@
 ## 2. Deep-Dive A/B Findings (Actionable Engineering Tweaks)
 
 ### Tweak 1: KV Cache Quantization (`-ctk q8_0 -ctv q8_0`) + Flash Attention (`-fa on`)
-Exact same prompts, exact same RTX 3060 12 GB, exact same `Qwen4-35B-A3B` model:
+Equivalent synthetic prompts generated from the same template at comparable context lengths on our RTX 3060 12 GB (`Qwen4-35B-A3B`):
 
 | Prompt Size (tokens) | `q8_0 + -fa on` Prefill | `q8_0 + -fa on` Decode | `q8_0 + -fa on` TTFT | `f16 + -fa off` Prefill | `f16 + -fa off` Decode | `f16 + -fa off` TTFT | Impact |
 |---:|---:|---:|---:|---:|---:|---:|---|
