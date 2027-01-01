@@ -1,0 +1,78 @@
+# Metricbeat configuration for LLM Inference + NVIDIA GPU + Host monitoring
+# Matches Chapters 5 & 8 of Practical Elastic Stack.
+#
+# Required environment variables:
+#   ELASTICSEARCH_HOST     e.g. http://192.0.2.10:9200
+#   ELASTICSEARCH_PASSWORD e.g. CHANGE_ME_ELASTIC_PASSWORD
+#   KIBANA_HOST            e.g. http://192.0.2.10:5601
+#   LLM_MODEL_NAME         e.g. qwen2.5-7b-instruct-q4_k_m
+
+metricbeat.modules:
+  - module: prometheus
+    metricsets: ["collector"]
+    period: 5s
+    hosts: ["127.0.0.1:8080"]
+    metrics_path: "/metrics"
+    namespace: "llm"
+    use_types: true
+    rate_counters: true
+    fields:
+      service.name: "llama-server"
+      llm.model: "${LLM_MODEL_NAME:local-gguf}"
+    fields_under_root: true
+
+  - module: prometheus
+    metricsets: ["collector"]
+    period: 5s
+    hosts: ["127.0.0.1:9835"]
+    metrics_path: "/metrics"
+    namespace: "gpu"
+    use_types: true
+    rate_counters: true
+    fields:
+      service.name: "nvidia-gpu-exporter"
+      llm.model: "${LLM_MODEL_NAME:local-gguf}"
+    fields_under_root: true
+
+  # Optional A/B comparison: uncomment if also running NVIDIA dcgm-exporter on :9400
+  # - module: prometheus
+  #   metricsets: ["collector"]
+  #   period: 5s
+  #   hosts: ["127.0.0.1:9400"]
+  #   metrics_path: "/metrics"
+  #   namespace: "gpu_dcgm"
+  #   use_types: true
+  #   rate_counters: true
+  #   fields:
+  #     service.name: "dcgm-exporter"
+  #     llm.model: "${LLM_MODEL_NAME:local-gguf}"
+  #   fields_under_root: true
+
+  - module: system
+    period: 5s
+    metricsets:
+      - cpu
+      - load
+      - memory
+      - network
+      - process_summary
+    cpu.metrics: ["percentages", "normalized_percentages"]
+    core.metrics: ["percentages"]
+
+processors:
+  - add_host_metadata:
+      when.not.contains.tags: forwarded
+
+# Elastic Stack 9.2.3 requires boolean true/false (not "auto")
+setup.ilm.enabled: true
+setup.template.settings:
+  index.number_of_shards: 1
+  index.number_of_replicas: 0
+
+setup.kibana:
+  host: "${KIBANA_HOST:http://127.0.0.1:5601}"
+
+output.elasticsearch:
+  hosts: ["${ELASTICSEARCH_HOST:http://127.0.0.1:9200}"]
+  username: "elastic"
+  password: "${ELASTICSEARCH_PASSWORD}"

@@ -1,0 +1,8 @@
+cluster.name: "llm-observability-cluster"
+network.host: 0.0.0.0
+
+# Lab mode: authentication enabled (elastic / kibana_system), HTTP TLS disabled for local simplicity.
+# For production TLS hardening, see Chapter 2 and Chapter 11 of Practical Elastic Stack.
+xpack.security.enabled: true
+xpack.security.http.ssl.enabled: false
+xpack.security.transport.ssl.enabled: false

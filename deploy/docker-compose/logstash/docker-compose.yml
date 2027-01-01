@@ -1,0 +1,22 @@
+services:
+  logstash:
+    image: docker.elastic.co/logstash/logstash:${STACK_VERSION:-9.2.3}
+    container_name: logstash-llm
+    restart: unless-stopped
+    env_file:
+      - .env
+    environment:
+      - LS_JAVA_OPTS=${LS_JAVA_OPTS:-"-Xms512m -Xmx512m"}
+      - XPACK_MONITORING_ENABLED=false
+    volumes:
+      - ./pipeline:/usr/share/logstash/pipeline:ro
+    ports:
+      - "5044:5044"
+      - "5000:5000/tcp"
+    networks:
+      - elastic
+
+networks:
+  elastic:
+    external: true
+    name: elastic-observability

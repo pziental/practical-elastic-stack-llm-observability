@@ -1,0 +1,23 @@
+# Option 2 (Zero-credentials on GPU node — Chapter 11 & Elastic 9 native OTel):
+# Central OpenTelemetry Collector Contrib running next to Elasticsearch 9 + Kibana.
+
+services:
+  otel-collector:
+    image: otel/opentelemetry-collector-contrib:${OTEL_COLLECTOR_VERSION:-0.120.0}
+    container_name: otel-collector-llm
+    restart: unless-stopped
+    command: ["--config=/etc/otelcol-contrib/config.yaml"]
+    env_file:
+      - .env
+    volumes:
+      - ./otel-collector-config.yaml:/etc/otelcol-contrib/config.yaml:ro
+    ports:
+      - "54526:54526/tcp" # Syslog TCP receiver for LLM logs from the GPU node
+      - "13133:13133"     # OTel Collector health check
+    networks:
+      - elastic
+
+networks:
+  elastic:
+    external: true
+    name: elastic-observability

@@ -1,0 +1,52 @@
+# Option 1 (Book-aligned / Kibana-first — Chapters 7 & 8):
+# Fleet Server + Elastic Agent managed visually through Kibana UI.
+#
+# Prerequisites:
+#   1. Elastic Stack from `../elastic-stack/docker-compose.yml` is running (network: `elastic-observability`).
+#   2. Copy `.env.example` to `.env` and set `FLEET_SERVER_SERVICE_TOKEN`.
+#   3. Start Fleet Server:
+#        docker compose -f docker-compose.fleet.yml up -d fleet-server
+#   4. Configure your Agent Policy in Kibana (see README.md), set `FLEET_ENROLLMENT_TOKEN`, and start:
+#        docker compose -f docker-compose.fleet.yml --profile agent up -d elastic-agent
+
+services:
+  fleet-server:
+    image: docker.elastic.co/elastic-agent/elastic-agent:${STACK_VERSION:-9.2.3}
+    container_name: fleet-server
+    restart: unless-stopped
+    user: root
+    environment:
+      - FLEET_SERVER_ENABLE=true
+      - FLEET_SERVER_ELASTICSEARCH_HOST=${ELASTICSEARCH_HOST:-http://elasticsearch:9200}
+      - FLEET_SERVER_SERVICE_TOKEN=${FLEET_SERVER_SERVICE_TOKEN}
+      - FLEET_SERVER_POLICY_ID=${FLEET_SERVER_POLICY_ID:-fleet-server-policy}
+      - FLEET_SERVER_INSECURE_HTTP=true
+      - FLEET_SERVER_HOST=0.0.0.0
+      - FLEET_SERVER_PORT=8220
+    ports:
+      - "8220:8220"
+    networks:
+      - elastic
+
+  # Central Elastic Agent (remote pull mode: scrapes GPU node Prometheus endpoints
+  # + receives syslog, keeping ZERO Elastic credentials on the GPU node).
+  elastic-agent:
+    image: docker.elastic.co/elastic-agent/elastic-agent:${STACK_VERSION:-9.2.3}
+    container_name: elastic-agent-llm
+    profiles: ["agent"]
+    restart: unless-stopped
+    user: root
+    environment:
+      - FLEET_ENROLL=1
+      - FLEET_URL=${FLEET_URL:-http://fleet-server:8220}
+      - FLEET_ENROLLMENT_TOKEN=${FLEET_ENROLLMENT_TOKEN}
+      - FLEET_INSECURE=true
+    ports:
+      - "54526:54526/tcp"
+    networks:
+      - elastic
+
+networks:
+  elastic:
+    external: true
+    name: elastic-observability
