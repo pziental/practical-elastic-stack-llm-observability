@@ -27,6 +27,7 @@ import os
 import statistics
 import subprocess
 import sys
+import threading
 import time
 import urllib.request
 from datetime import datetime, timezone
@@ -176,32 +177,36 @@ def snapshot_gpu(ssh_host):
 
 
 def sample_while_running(ssh_host, interval_s, fn):
-    """Polls GPU/host telemetry continuously on a background thread while fn() runs."""
+    """Polls GPU/host telemetry continuously on a background thread while fn() runs.
+    Uses threading.Event so polling stops immediately and is never billed to wall_s.
+    """
     samples = []
-    stop_flag = [False]
+    stop_event = threading.Event()
 
     def poller():
-        while not stop_flag[0]:
+        while not stop_event.is_set():
             try:
                 samples.append(snapshot_gpu(ssh_host))
             except Exception:
                 pass
-            time.sleep(interval_s)
+            if stop_event.wait(interval_s):
+                break
 
     if not ssh_host:
         t0 = time.perf_counter()
         res = fn()
-        return res, [], round(time.perf_counter() - t0, 2)
+        return res, [], round(time.perf_counter() - t0, 3)
 
-    t0 = time.perf_counter()
     with concurrent.futures.ThreadPoolExecutor(max_workers=1) as ex:
         fut = ex.submit(poller)
+        t0 = time.perf_counter()
         try:
             res = fn()
+            elapsed = round(time.perf_counter() - t0, 3)
         finally:
-            stop_flag[0] = True
+            stop_event.set()
             fut.result(timeout=20)
-    return res, samples, round(time.perf_counter() - t0, 2)
+    return res, samples, elapsed
 
 
 def summarize_phase(runs, gpu_samples, wall_s):
@@ -250,11 +255,18 @@ def restore_systemd_state(ssh_host, service_name, state):
             f"sudo cp {state['bak_path']} /etc/systemd/system/{service_name} && sudo systemctl daemon-reload && {action}",
             timeout=90,
         )
+    elif state["was_active"]:
+        print(f"[{utc_now()}] Removing temporary override and restarting preexisting unit {service_name} ...", flush=True)
+        ssh_run(
+            ssh_host,
+            f"sudo rm -f /etc/systemd/system/{service_name} && sudo systemctl daemon-reload && sudo systemctl restart {service_name}",
+            timeout=90,
+        )
     else:
         print(f"[{utc_now()}] Removing temporary benchmark unit /etc/systemd/system/{service_name} ...", flush=True)
         ssh_run(
             ssh_host,
-            f"sudo systemctl stop {service_name} || true; sudo rm -f /etc/systemd/system/{service_name} && sudo systemctl daemon-reload",
+            f"sudo systemctl stop {service_name}; sudo rm -f /etc/systemd/system/{service_name} && sudo systemctl daemon-reload",
             timeout=60,
         )
 
@@ -333,6 +345,8 @@ def main():
     summary_doc = {"started_utc": utc_now(), "url": args.url, "port": args.port, "phases": {}}
 
     def record(phase, idx, r, target_ctx=0, note=""):
+        if not note and r.get("generated_tokens", 0) == 0 and r.get("prompt_tokens", 0) == 0:
+            note = "empty SSE stream (0 tokens received)"
         row = {"phase": phase, "run_index": idx, "target_ctx": target_ctx, **r, "note": note}
         writer.writerow(row)
         csv_file.flush()
@@ -354,117 +368,130 @@ def main():
     systemd_state = None
     restore_failed = False
     try:
-        if args.client_only or not args.ssh_host:
-            print(f"[{utc_now()}] Running CLIENT-ONLY suite against {args.url}")
-            run_phase("soak", lambda: [record("soak", i + 1, call_completion(args.url, args.model, PROMPTS[i % len(PROMPTS)], 600)) for i in range(6)])
-            run_phase("context_sweep", lambda: [record("context_sweep", idx, call_completion(args.url, args.model, make_long_prompt(ctx, f"c_{ctx}"), 220), ctx) for idx, ctx in enumerate([2000, 8000, 16000], 1)])
+        try:
+            if args.client_only or not args.ssh_host:
+                print(f"[{utc_now()}] Running CLIENT-ONLY suite against {args.url}")
+                run_phase("soak", lambda: [record("soak", i + 1, call_completion(args.url, args.model, PROMPTS[i % len(PROMPTS)], 600)) for i in range(6)])
+                run_phase("context_sweep", lambda: [record("context_sweep", idx, call_completion(args.url, args.model, make_long_prompt(ctx, f"c_{ctx}"), 220), ctx) for idx, ctx in enumerate([2000, 8000, 16000], 1)])
 
-            def run_c4_client():
-                with concurrent.futures.ThreadPoolExecutor(max_workers=4) as ex:
-                    return [record("concurrency_4", idx, r) for idx, r in enumerate(ex.map(lambda p: call_completion(args.url, args.model, p, 350), PROMPTS[:4]), 1)]
+                def run_c4_client():
+                    with concurrent.futures.ThreadPoolExecutor(max_workers=4) as ex:
+                        return [record("concurrency_4", idx, r) for idx, r in enumerate(ex.map(lambda p: call_completion(args.url, args.model, p, 350), PROMPTS[:4]), 1)]
 
-            run_phase("concurrency_4", run_c4_client)
-        else:
-            systemd_state = backup_systemd_state(args.ssh_host, args.service_name)
-            print(f"[{utc_now()}] Captured systemd state for {args.service_name}: {systemd_state}", flush=True)
+                run_phase("concurrency_4", run_c4_client)
+            else:
+                systemd_state = backup_systemd_state(args.ssh_host, args.service_name)
+                print(f"[{utc_now()}] Captured systemd state for {args.service_name}: {systemd_state}", flush=True)
 
-            base_moe = (
-                f"-m {args.model_moe} --alias {args.model} --host 0.0.0.0 --port {args.port} "
-                "-c 65536 --parallel 1 -ctk q8_0 -ctv q8_0 -fa on --jinja -ngl 99 --moe-cache-fit --metrics"
-            )
+                base_moe = (
+                    f"-m {args.model_moe} --alias {args.model} --host 0.0.0.0 --port {args.port} "
+                    "-c 65536 --parallel 1 -ctk q8_0 -ctv q8_0 -fa on --jinja -ngl 99 --moe-cache-fit --metrics"
+                )
 
-            # Phase 1: Thermal Soak (12 runs)
-            configure_server(args, base_moe, "phase1-thermal-soak")
-            run_phase("phase1_thermal_soak_moe_optimized", lambda: [
-                record("phase1_thermal_soak_moe_optimized", i + 1, call_completion(args.url, args.model, PROMPTS[i % len(PROMPTS)], 850))
-                for i in range(12)
-            ])
+                # Phase 1: Thermal Soak (12 runs)
+                configure_server(args, base_moe, "phase1-thermal-soak")
+                run_phase("phase1_thermal_soak_moe_optimized", lambda: [
+                    record("phase1_thermal_soak_moe_optimized", i + 1, call_completion(args.url, args.model, PROMPTS[i % len(PROMPTS)], 850))
+                    for i in range(12)
+                ])
 
-            # Phase 2A: Context Scaling q8_0 + -fa on (5 runs)
-            run_phase("phase2a_context_scaling_q8_fa_on", lambda: [
-                record("phase2a_context_scaling_q8_fa_on", idx, call_completion(args.url, args.model, make_long_prompt(ctx, f"q8_{ctx}"), 220), ctx)
-                for idx, ctx in enumerate([2000, 8000, 16000, 32000, 56000], 1)
-            ])
+                # Phase 2A: Context Scaling q8_0 + -fa on (5 runs)
+                run_phase("phase2a_context_scaling_q8_fa_on", lambda: [
+                    record("phase2a_context_scaling_q8_fa_on", idx, call_completion(args.url, args.model, make_long_prompt(ctx, f"q8_{ctx}"), 220), ctx)
+                    for idx, ctx in enumerate([2000, 8000, 16000, 32000, 56000], 1)
+                ])
 
-            # Phase 2B: Default f16 + -fa off (up to 4 runs, records OOM/timeout cleanly)
-            f16_moe = base_moe.replace("-ctk q8_0 -ctv q8_0 -fa on", "-ctk f16 -ctv f16 -fa off")
-            configure_server(args, f16_moe, "phase2b-f16-fa-off")
+                # Phase 2B: Default f16 + -fa off (up to 4 runs, records timeout/OOM cleanly)
+                f16_moe = base_moe.replace("-ctk q8_0 -ctv q8_0 -fa on", "-ctk f16 -ctv f16 -fa off")
+                configure_server(args, f16_moe, "phase2b-f16-fa-off")
 
-            def run_p2b():
-                out = []
-                for idx, ctx in enumerate([2000, 8000, 16000, 32000], 1):
-                    try:
-                        out.append(record("phase2b_context_scaling_f16_fa_off", idx, call_completion(args.url, args.model, make_long_prompt(ctx, f"f16_{ctx}"), 220), ctx))
-                    except Exception as e:
-                        out.append(record(
-                            "phase2b_context_scaling_f16_fa_off",
-                            idx,
-                            {"prompt_tokens": 0, "generated_tokens": 0, "ttft_s": 0, "total_s": 0, "decode_tps": 0, "prefill_tps": 0},
-                            ctx,
-                            note=f"CUDA OOM / failure: {e}",
-                        ))
-                        break
-                return out
+                def run_p2b():
+                    out = []
+                    for idx, ctx in enumerate([2000, 8000, 16000, 32000], 1):
+                        try:
+                            out.append(record("phase2b_context_scaling_f16_fa_off", idx, call_completion(args.url, args.model, make_long_prompt(ctx, f"f16_{ctx}"), 220), ctx))
+                        except TimeoutError as e:
+                            out.append(record(
+                                "phase2b_context_scaling_f16_fa_off",
+                                idx,
+                                {"prompt_tokens": 0, "generated_tokens": 0, "ttft_s": 0, "total_s": 0, "decode_tps": 0, "prefill_tps": 0},
+                                ctx,
+                                note=f"request timeout: {e}",
+                            ))
+                            break
+                        except Exception as e:
+                            out.append(record(
+                                "phase2b_context_scaling_f16_fa_off",
+                                idx,
+                                {"prompt_tokens": 0, "generated_tokens": 0, "ttft_s": 0, "total_s": 0, "decode_tps": 0, "prefill_tps": 0},
+                                ctx,
+                                note=f"CUDA OOM / failure: {e}",
+                            ))
+                            break
+                    return out
 
-            run_phase("phase2b_context_scaling_f16_fa_off", run_p2b)
+                run_phase("phase2b_context_scaling_f16_fa_off", run_p2b)
 
-            # Phase 3: Naive --cpu-moe Offload (4 runs)
-            configure_server(args, base_moe.replace("--moe-cache-fit", "--cpu-moe"), "phase3-cpu-moe")
-            run_phase("phase3_cpu_moe_bottleneck", lambda: [
-                record("phase3_cpu_moe_bottleneck", i + 1, call_completion(args.url, args.model, PROMPTS[i], 260))
-                for i in range(4)
-            ])
+                # Phase 3: Naive --cpu-moe Offload (4 runs)
+                configure_server(args, base_moe.replace("--moe-cache-fit", "--cpu-moe"), "phase3-cpu-moe")
+                run_phase("phase3_cpu_moe_bottleneck", lambda: [
+                    record("phase3_cpu_moe_bottleneck", i + 1, call_completion(args.url, args.model, PROMPTS[i], 260))
+                    for i in range(4)
+                ])
 
-            # Phase 4: Concurrency --parallel 4 (c=1, c=4, c=6 -> 11 runs, separate wall-clock groups)
-            configure_server(args, base_moe.replace("--parallel 1", "--parallel 4"), "phase4-parallel-4")
-            run_phase("phase4_c1", lambda: [record("phase4_c1", 1, call_completion(args.url, args.model, PROMPTS[0], 400))])
+                # Phase 4: Concurrency --parallel 4 (c=1, c=4, c=6 -> 11 runs, separate wall-clock groups)
+                configure_server(args, base_moe.replace("--parallel 1", "--parallel 4"), "phase4-parallel-4")
+                run_phase("phase4_c1", lambda: [record("phase4_c1", 1, call_completion(args.url, args.model, PROMPTS[0], 400))])
 
-            def run_p4_c4():
-                with concurrent.futures.ThreadPoolExecutor(max_workers=4) as ex:
-                    return [record("phase4_c4", idx, r) for idx, r in enumerate(ex.map(lambda p: call_completion(args.url, args.model, p, 450), PROMPTS[:4]), 1)]
+                def run_p4_c4():
+                    with concurrent.futures.ThreadPoolExecutor(max_workers=4) as ex:
+                        return [record("phase4_c4", idx, r) for idx, r in enumerate(ex.map(lambda p: call_completion(args.url, args.model, p, 450), PROMPTS[:4]), 1)]
 
-            def run_p4_c6():
-                with concurrent.futures.ThreadPoolExecutor(max_workers=6) as ex:
-                    return [record("phase4_c6_burst", idx, r) for idx, r in enumerate(ex.map(lambda p: call_completion(args.url, args.model, p, 400), PROMPTS[:6]), 1)]
+                def run_p4_c6():
+                    with concurrent.futures.ThreadPoolExecutor(max_workers=6) as ex:
+                        return [record("phase4_c6_burst", idx, r) for idx, r in enumerate(ex.map(lambda p: call_completion(args.url, args.model, p, 400), PROMPTS[:6]), 1)]
 
-            run_phase("phase4_c4", run_p4_c4)
-            run_phase("phase4_c6_burst", run_p4_c6)
+                run_phase("phase4_c4", run_p4_c4)
+                run_phase("phase4_c6_burst", run_p4_c6)
 
-            # Phase 5A: Context Alloc -c 16K (4 runs)
-            configure_server(args, base_moe.replace("-c 65536", "-c 16384"), "phase5a-ctx-16k")
-            run_phase("phase5a_ctx_alloc_16k", lambda: [
-                record("phase5a_ctx_alloc_16k", i + 1, call_completion(args.url, args.model, PROMPTS[i], 600))
-                for i in range(4)
-            ])
+                # Phase 5A: Context Alloc -c 16K (4 runs)
+                configure_server(args, base_moe.replace("-c 65536", "-c 16384"), "phase5a-ctx-16k")
+                run_phase("phase5a_ctx_alloc_16k", lambda: [
+                    record("phase5a_ctx_alloc_16k", i + 1, call_completion(args.url, args.model, PROMPTS[i], 600))
+                    for i in range(4)
+                ])
 
-            # Phase 5B: Context Alloc -c 128K (4 runs)
-            configure_server(args, base_moe.replace("-c 65536", "-c 131072"), "phase5b-ctx-128k")
-            run_phase("phase5b_ctx_alloc_128k", lambda: [
-                record("phase5b_ctx_alloc_128k", i + 1, call_completion(args.url, args.model, PROMPTS[i], 600))
-                for i in range(4)
-            ])
+                # Phase 5B: Context Alloc -c 128K (4 runs)
+                configure_server(args, base_moe.replace("-c 65536", "-c 131072"), "phase5b-ctx-128k")
+                run_phase("phase5b_ctx_alloc_128k", lambda: [
+                    record("phase5b_ctx_alloc_128k", i + 1, call_completion(args.url, args.model, PROMPTS[i], 600))
+                    for i in range(4)
+                ])
 
-            # Phase 6: Dense 7B 100% VRAM (5 runs)
-            dense_args = (
-                f"-m {args.model_dense} --alias dense-7b --host 0.0.0.0 --port {args.port} "
-                "-c 32768 --parallel 1 -ctk q8_0 -ctv q8_0 -fa on --jinja -ngl 99 --metrics"
-            )
-            configure_server(args, dense_args, "phase6-dense-7b")
-            run_phase("phase6_dense_7b_vram", lambda: [
-                record("phase6_dense_7b_vram", i + 1, call_completion(args.url, "dense-7b", PROMPTS[i], 700))
-                for i in range(5)
-            ])
+                # Phase 6: Dense 7B 100% VRAM (5 runs)
+                dense_args = (
+                    f"-m {args.model_dense} --alias dense-7b --host 0.0.0.0 --port {args.port} "
+                    "-c 32768 --parallel 1 -ctk q8_0 -ctv q8_0 -fa on --jinja -ngl 99 --metrics"
+                )
+                configure_server(args, dense_args, "phase6-dense-7b")
+                run_phase("phase6_dense_7b_vram", lambda: [
+                    record("phase6_dense_7b_vram", i + 1, call_completion(args.url, "dense-7b", PROMPTS[i], 700))
+                    for i in range(5)
+                ])
 
-            # Phase 7: Restore Optimal MoE + Live 3,200-token Game Generation (1 run -> 50 runs total)
-            configure_server(args, base_moe, "phase7-live-game-gen")
-            run_phase("phase7_live_game_gen", lambda: [
-                record("phase7_live_game_gen", 1, call_completion(args.url, args.model, GAME_PROMPT, 3200), note="Restored optimal MoE 64K")
-            ])
+                # Phase 7: Restore Optimal MoE + Live 3,200-token Game Generation (1 run -> 50 runs total)
+                configure_server(args, base_moe, "phase7-live-game-gen")
+                run_phase("phase7_live_game_gen", lambda: [
+                    record("phase7_live_game_gen", 1, call_completion(args.url, args.model, GAME_PROMPT, 3200), note="Restored optimal MoE 64K")
+                ])
+        finally:
+            try:
+                csv_file.close()
+            finally:
+                summary_doc["finished_utc"] = utc_now()
+                with open(summary_path, "w") as sf:
+                    json.dump(summary_doc, sf, indent=2)
     finally:
-        csv_file.close()
-        summary_doc["finished_utc"] = utc_now()
-        with open(summary_path, "w") as sf:
-            json.dump(summary_doc, sf, indent=2)
         if systemd_state is not None and args.ssh_host:
             try:
                 restore_systemd_state(args.ssh_host, args.service_name, systemd_state)
