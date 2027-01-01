@@ -1,23 +1,34 @@
 # LLM, GPU & Host Metrics Reference Catalog
 
-Use this reference when configuring Kibana Lens visualizations, Fleet Prometheus
-inputs, OpenTelemetry Collector scrapes, or alert thresholds.
+Use this verified catalog when configuring Kibana Lens visualizations, Logstash
+Grok pipelines, Metricbeat Prometheus scrapes, OpenTelemetry Collectors, or
+alert thresholds.
 
 ---
 
-## 1. `llama-server` (`llama.cpp --metrics`, default `:8080/metrics`)
+## 1. `llama-server` Telemetry (`llama.cpp`, `:8080/metrics` + `print_timing` Logs)
+
+### A. Exact Per-Request & Streaming Fields (Parsed by Logstash Grok -> `logs-llm.logstash-*`)
+> **Important (`llama.cpp b13876+`):** Recent `llama-server` builds emit `0` for the legacy Prometheus gauge `llamacpp:predicted_tokens_seconds`. For exact per-request and real-time streaming speeds (especially under `--parallel > 1`), parse `print_timing` logs with `deploy/docker-compose/logstash/pipeline/llm-logs.conf`:
+
+| ECS / Logstash Field | Type | What It Diagnoses |
+|---|---|---|
+| `llm.stream_tg_3s_tps` | float | Live 3-second rolling decode speed (`tok/s`) emitted continuously during long generations |
+| `llm.decode_tps` | float | Exact per-request decode speed (`tok/s`) at completion |
+| `llm.prefill_tps` | float | Exact per-request prompt processing speed (`tok/s`) |
+| `llm.prompt_tokens` / `llm.generated_tokens` | integer | Prompt vs. output token volume per task (`llm.task_id`) |
+| `llm.total_time_ms` | float | End-to-end request latency in milliseconds |
+
+### B. Prometheus Endpoint (`:8080/metrics` via Metricbeat / Prometheus)
 
 | Metric | Type | What It Diagnoses |
 |---|---|---|
-| `llamacpp:prompt_tokens_seconds` | gauge | Prefill speed (`tok/s`) — compute-bound, spikes during long prompts |
-| `llamacpp:predicted_tokens_seconds` | gauge | Decode speed (`tok/s`) — memory-bandwidth-bound, drops on CPU offload or high concurrency |
-| `llamacpp:kv_cache_usage_ratio` | gauge | KV cache saturation (`0.0–1.0`) — approaches `1.0` under long context or high `--parallel` |
+| `llamacpp:tokens_predicted_total` | counter | Cumulative generated tokens — use `rate(...[30s])` in PromQL for **aggregate** decode `tok/s` across all slots |
+| `llamacpp:prompt_tokens_total` | counter | Cumulative prompt tokens — use `rate(...[30s])` for aggregate prefill `tok/s` |
 | `llamacpp:requests_processing` | gauge | Currently active inference slots |
-| `llamacpp:requests_deferred` | gauge | Queued requests waiting for a free slot (direct user-facing latency indicator) |
-| `llamacpp:prompt_tokens_total` | counter | Cumulative prompt tokens (compute rate in Kibana or via `rate_counters: true`) |
-| `llamacpp:tokens_predicted_total` | counter | Cumulative generated tokens |
-
-*(Note: older `llama.cpp` builds omit the `llamacpp:` prefix; verify exact names with `curl -s http://<LLM_HOST>:8080/metrics`.)*
+| `llamacpp:requests_deferred` | gauge | Queued requests waiting for a free slot (**primary capacity-planning alert metric**) |
+| `llamacpp:n_busy_slots_per_decode` | gauge | Average active batching depth during decode steps |
+| `llamacpp:kv_cache_usage_ratio` | gauge | KV cache saturation (`0.0–1.0`) — rises under long context or high `--parallel` |
 
 ---
 
@@ -36,23 +47,27 @@ inputs, OpenTelemetry Collector scrapes, or alert thresholds.
 
 ## 3. NVIDIA GPU Exporters
 
-### `dcgm-exporter` (`:9400/metrics`, curated via `rtx-counters.csv`)
-- `DCGM_FI_DEV_GPU_UTIL` — GPU compute utilization (%)
-- `DCGM_FI_DEV_MEM_COPY_UTIL` — GPU memory controller utilization (%)
+### Primary for Consumer GeForce RTX: `utkuozdemir/nvidia_gpu_exporter` (`:9835/metrics` — 103 NVML metrics, ~25 MB RAM)
+- `nvidia_smi_utilization_gpu_ratio` / `nvidia_smi_utilization_memory_ratio` — compute vs. memory controller saturation (0.0–1.0)
+- `nvidia_smi_memory_used_bytes` / `nvidia_smi_memory_free_bytes` / `nvidia_smi_memory_total_bytes` — exact VRAM staircase & OOM headroom
+- `nvidia_smi_power_draw_watts` / `nvidia_smi_enforced_power_limit_watts` — power draw vs. card TDP limit
+- `nvidia_smi_temperature_gpu` / `nvidia_smi_fan_speed_ratio` — thermal soak curve & fan ramp
+- `nvidia_smi_clocks_current_sm_clock_hz` / `nvidia_smi_clocks_current_memory_clock_hz` — boost clock stability
+- `nvidia_smi_clocks_event_reasons_sw_power_cap` — **`1` when hitting TDP power cap** (e.g., Dense 7B @ 170 W on RTX 3060)
+- `nvidia_smi_clocks_event_reasons_hw_thermal_slowdown` / `hw_power_brake_slowdown` — hardware thermal/power throttling flags
+
+### Datacenter GPUs (A100/H100/L40S) or Optional A/B Comparison: `dcgm-exporter` (`:9400/metrics`, curated via `rtx-counters.csv`)
+*(On consumer GeForce RTX GPUs, `DCGM_FI_PROF_*` profiling fields are disabled by NVIDIA, leaving 16 metrics with ~30s collection lag and ~575 MB RAM overhead.)*
+- `DCGM_FI_DEV_GPU_UTIL` / `DCGM_FI_DEV_MEM_COPY_UTIL` — GPU compute & memory controller utilization (%)
 - `DCGM_FI_DEV_FB_USED` / `DCGM_FI_DEV_FB_FREE` / `DCGM_FI_DEV_FB_TOTAL` — VRAM (MiB)
 - `DCGM_FI_DEV_GPU_TEMP` / `DCGM_FI_DEV_POWER_USAGE` / `DCGM_FI_DEV_FAN_SPEED` — thermals & power (W)
-- `DCGM_FI_DEV_SM_CLOCK` / `DCGM_FI_DEV_MEM_CLOCK` / `DCGM_FI_DEV_CLOCK_THROTTLE_REASONS` — throttling diagnosis
+- `DCGM_FI_DEV_SM_CLOCK` / `DCGM_FI_DEV_MEM_CLOCK` / `DCGM_EXP_CLOCK_EVENTS_COUNT` — clocks & clock throttle counter (DCGM 4.10+ uses `DCGM_EXP_CLOCK_EVENTS_COUNT` instead of legacy `DCGM_FI_DEV_CLOCK_THROTTLE_REASONS`)
 - `DCGM_FI_DEV_XID_ERRORS` — hardware/driver fault counter (non-zero requires immediate attention)
-
-### `utkuozdemir/nvidia_gpu_exporter` (`:9835/metrics`, fallback)
-- `nvidia_smi_utilization_gpu_ratio` / `nvidia_smi_utilization_memory_ratio`
-- `nvidia_smi_memory_used_bytes` / `nvidia_smi_memory_total_bytes`
-- `nvidia_smi_temperature_gpu` / `nvidia_smi_power_draw_watts` / `nvidia_smi_fan_speed_ratio`
 
 ---
 
-## 4. Host OS Metrics (`node_exporter` `:9100/metrics` or Elastic `System`)
+## 4. Host OS Metrics (`prometheus-node-exporter` `:9100/metrics`)
 
-- CPU utilization (`node_cpu_seconds_total{mode="idle"}`) — sudden CPU spike during LLM decode is the classic fingerprint of partial CPU layer offload!
-- Available RAM (`node_memory_MemAvailable_bytes`) — detects host RAM pressure when GGUF layers spill out of VRAM.
-- Load average (`node_load1`, `node_load5`) and root disk free % (`node_filesystem_avail_bytes`).
+- `node_load1` / `node_load5` & `node_cpu_seconds_total{mode="idle"}` — **CPU/PCIe offload bottleneck detector:** if `tok/s` drops while GPU util is `<25%`, power `<60 W`, and `node_load1` spikes above core count, your GPU is starving behind CPU offload (`--cpu-moe`) or silent CPU fallback!
+- `node_memory_MemAvailable_bytes` — tracks pinned host RAM headroom for hybrid MoE models (`--moe-cache-fit`).
+- `node_filesystem_avail_bytes` — root & model-storage disk headroom.
