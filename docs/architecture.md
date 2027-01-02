@@ -10,9 +10,9 @@ Full 7-phase RTX 3060 benchmark results: [`docs/benchmarks-rtx3060.md`](benchmar
 
 When running local LLM inference (`llama-server`, `vLLM`, or `Ollama`), checking `/health` or glancing at `nvidia-smi` only gives a point-in-time snapshot. It misses:
 - **Silent GPU fallbacks:** A missing `cudart` directory in `LD_LIBRARY_PATH` lets `llama-server` return `HTTP 200 {"status":"ok"}` while silently running on CPU-only (`3.56 tok/s`, `VRAM = 1 MiB`, `GPU = 0%`).
-- **KV cache OOMs & long-context cliffs:** Default `f16` KV cache with `-fa off` drops decode speed by 38% at 16K (`66.77 -> 41.26 tok/s`) and crashes with CUDA OOM at 32K (`11,909 / 12,288 MiB`), whereas `q8_0 + -fa on` scales cleanly to 56K+ tokens.
+- **KV cache OOMs & long-context cliffs:** An `f16` KV cache with Flash Attention disabled (`-fa off`) drops decode speed by 38% at 16K (`66.77 -> 41.26 tok/s`) and crashes with CUDA OOM at 32K (`11,909 / 12,288 MiB`), whereas `q8_0 + -fa on` scales cleanly to 56K+ tokens.
 - **CPU/PCIe offload starvation (`--cpu-moe`):** GPU compute drops to `12.2%` (`49.7 W`) while host `node_load1` spikes to `13.50` and decode collapses 5.5x (`71.1 -> 12.9 tok/s`).
-- **Power-cap throttling (`sw_power_cap=1`):** Dense 7B hits `170.2 W` TDP and throttles, while a 5x larger `35B-A3B` MoE runs faster (`71.1 tok/s`) and cooler (`143.6 W`, 0 throttling).
+- **Power-cap throttling (`sw_power_cap=1`):** On short prompts a dense 7B hits the `170 W` power limit at `66.2 tok/s`, while a `35B-A3B` MoE runs at `71.1 tok/s` and peaks at `143.6 W`. On long prompts the MoE hits the limit too.
 - **Long agentic loops:** When a single turn generates 24,000+ tokens over 6 minutes, Prometheus metrics only show `99% GPU` — you need Logstash-parsed `print_timing` logs (`llm.stream_tg_3s_tps`, `llm.decode_tps`, `llm.prefill_tps`) correlated on the same timeline.
 
 ---
@@ -32,10 +32,10 @@ All examples in this repository use generic logical hostnames and RFC 5737 docum
 flowchart LR
     subgraph GPU["GPU Inference Node (llm-node-01 — Native Linux, Zero Docker, Zero Elastic Creds)"]
         LLM["llama-server (:8080)\n/v1/messages + /metrics"]
-        NVML["nvidia_gpu_exporter (:9835) [PRIMARY]\n103 real-time NVML metrics (24.6 MB RAM)"]
-        DCGM["dcgm-exporter (:9400) [Optional A/B / A100+]\n16 metrics on GeForce RTX"]
+        NVML["nvidia_gpu_exporter (:9835) [PRIMARY]\nNVML metrics and throttle flags (24.6 MB RAM)"]
+        DCGM["dcgm-exporter (:9400) [Optional A/B / A100+]\nno profiling counters on GeForce RTX"]
         NODE["node_exporter (:9100)\nHost CPU, RAM, Load"]
-        RSYSLOG["journald -> rsyslogd (5.8 MB RAM)\nTCP JSON + RFC5424 octet-counted"]
+        RSYSLOG["journald -> rsyslogd (5.8 MB RAM)\nTCP JSON or RFC 5424"]
     end
 
     subgraph OBS["Observability Host (obs-host — Elastic Stack 9.2.3 Docker Compose)"]
@@ -85,8 +85,8 @@ Exported directly from live Kibana 9.2.3 in [`dashboards/kibana/llm-gpu-observab
 
 1. **Row 1 — 6 Range-MAX KPI Tiles:** `Max Decode (tok/s)` (`llm.decode_tps` via Logstash), `Max Prefill (tok/s)` (`llm.prefill_tps` via Logstash), `Max Active LLM Slots`, `Max RTX 3060 GPU Util`, `Max VRAM Used`, `Max GPU Power (W)` — all using explicit `service.name` + `exists` filters.
 2. **Rows 2–3 — LLM Speed, Volume & Concurrency:** Real-time streaming `llm.stream_tg_3s_tps` vs. per-request `llm.decode_tps`, per-request `llm.prefill_tps`, prompt vs. generated token volume (`logs-llm*`), and active vs. queued slots (`requests_processing`, `requests_deferred`, `n_busy_slots_per_decode` from `metricbeat-*`).
-3. **Rows 4–5 — Primary GPU Telemetry (`nvidia_gpu_exporter`, 103 NVML metrics):** Compute vs. memory controller utilization, VRAM used/free staircase, power draw vs. enforced power limit & temp, SM vs. memory clocks.
-4. **Row 6 — A/B Exporter Comparison (`nvidia_gpu_exporter` vs. `dcgm-exporter`):** Side-by-side power draw, temperature, and GPU utilization demonstrating NVML's real-time responsiveness vs. DCGM's 30s lag on GeForce RTX.
+3. **Rows 4–5 — Primary GPU Telemetry (`nvidia_gpu_exporter`):** Compute vs. memory controller utilization, VRAM used/free staircase, power draw vs. enforced power limit & temp, SM vs. memory clocks.
+4. **Row 6 — A/B Exporter Comparison (`nvidia_gpu_exporter` vs. `dcgm-exporter`):** Side-by-side power draw, temperature, and GPU utilization. `dcgm-exporter` ran with its default 30 s collection interval, so its lines move in steps.
 5. **Row 7 — Host Offload Bottleneck Detector (`node_exporter`):** `node_load1` / `node_load5` and available host RAM (`MemAvailable_bytes`) to expose CPU/PCIe offload starvation instantly.
 
 ---
