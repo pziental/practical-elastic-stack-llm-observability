@@ -3,7 +3,7 @@
 # quantized KV cache (q8_0), and optional MoE GPU cache fitting (--moe-cache-fit).
 #
 # Verified baseline on NVIDIA GeForce RTX 3060 12 GB + 42 GiB RAM:
-#   - Qwen4-35B-A3B-Uncensored Q4_K_M @ 64K ctx -> 71.1 tok/s decode, 2,014 tok/s prefill, 143 W, 0 throttling
+#   - Qwen4-35B-A3B-Uncensored Q4_K_M @ 64K ctx -> 71.1 tok/s decode at 143 W (short prompts), up to 2,014 tok/s prefill (8K prompt)
 #
 # Usage (MoE model > VRAM, e.g. Qwen4-35B-A3B on 12 GB RTX 3060):
 #   MOE_CACHE_FIT=1 MODEL_PATH=/opt/llm-models/Qwen4-35B-A3B-Uncensored-Q4_K_M.gguf ./start-llama-server.sh

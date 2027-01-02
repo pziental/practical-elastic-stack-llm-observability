@@ -21,9 +21,9 @@ It is structured to evolve cleanly across deployment targets: starting with **Do
 |                                                   |  HTTP    |  - Elasticsearch 9.2.3 (:9200)                    |
 |  - llama-server / vLLM (:8080 /metrics)           |  PULL    |  - Kibana 9.2.3 (:5601) — 18-Panel Lens Dashboard |
 |  - nvidia_gpu_exporter (:9835 /metrics) [PRIMARY] | <------- |  - Metricbeat 9.2.3 (5s Prometheus scrape)        |
-|      103 real-time NVML metrics · 24.6 MB RAM     |          |  - Logstash 9.2.3 (:5000 TCP JSON + Grok parser)  |
+|      NVML metrics, throttle flags · 24.6 MB RAM   |          |  - Logstash 9.2.3 (:5000 TCP JSON + Grok parser)  |
 |  - dcgm-exporter (:9400 /metrics) [A/B / A100+]   |          |      parses print_timing -> llm.decode_tps        |
-|      16 metrics on GeForce RTX · 575 MB RAM       |          |  - OpenTelemetry Collector (:54526 RFC5424 TCP)   |
+|      no PROF_* on GeForce RTX · 575 MB RAM        |          |  - OpenTelemetry Collector (:54526 RFC5424 TCP)   |
 |  - node_exporter (:9100 /metrics)                 |  TCP     |  - Optional Option B: Elastic Fleet + Agent       |
 |  - journald -> rsyslogd (5.8 MB RAM)              | -------> |  - Optional cross-check: Prometheus + Grafana     |
 +---------------------------------------------------+  PUSH    +---------------------------------------------------+
@@ -36,8 +36,8 @@ It is structured to evolve cleanly across deployment targets: starting with **Do
 
 ### Why `nvidia_gpu_exporter` Is Primary on Consumer GeForce RTX Cards
 Live A/B validation on an **NVIDIA GeForce RTX 3060 12 GB** (full data in [`docs/benchmarks-rtx3060.md`](docs/benchmarks-rtx3060.md)) showed that NVIDIA disables `DCGM_FI_PROF_*` profiling counters on consumer GeForce GPUs:
-- **`nvidia_gpu_exporter` (`:9835`, NVML):** **103 real-time metrics** (including explicit `sw_power_cap` and `hw_thermal_slowdown` throttling flags, SM/memory clocks, fan %, memory controller util), **24.6 MB RAM**, **0.2% CPU**, 14 MB static Go binary.
-- **`dcgm-exporter` + `nv-hostengine` (`:9400`):** only **16 metrics** on GeForce RTX with ~30s collection lag, **575.3 MB RAM**, and ~4.2 GB of DCGM/CUDA packages. Keep `dcgm-exporter` for datacenter A100/H100/L40S clusters; use `nvidia_gpu_exporter` on consumer RTX GPUs.
+- **`nvidia_gpu_exporter` (`:9835`, NVML):** explicit `sw_power_cap` and `hw_thermal_slowdown` throttling flags, SM/memory clocks, fan %, memory controller util, **24.6 MB RAM**, **0.2% CPU**, 14 MB static Go binary.
+- **`dcgm-exporter` + `nv-hostengine` (`:9400`):** no `DCGM_FI_PROF_*` counters on GeForce RTX, **575.3 MB RAM**, and ~4.2 GB of DCGM/CUDA packages. It collects every 30 s by default (`--collect-interval`, in ms). Keep `dcgm-exporter` for datacenter A100/H100/L40S clusters; use `nvidia_gpu_exporter` on consumer RTX GPUs.
 
 ### What You Can Observe in Kibana (18-Panel Dual-DataView Dashboard)
 - **Exact Per-Request & Streaming LLM Speed (Logstash Grok -> `logs-llm*`, Ch. 3):** `llm.decode_tps`, `llm.prefill_tps`, real-time 3s `llm.stream_tg_3s_tps`, `llm.prompt_tokens`, `llm.generated_tokens`, and `llm.total_time_ms` parsed directly from `llama-server` `print_timing` logs.
@@ -49,15 +49,15 @@ Live A/B validation on an **NVIDIA GeForce RTX 3060 12 GB** (full data in [`docs
 
 ## Verified RTX 3060 12 GB Benchmark Highlights
 
-Full 40-minute, 7-phase controlled study in [`docs/benchmarks-rtx3060.md`](docs/benchmarks-rtx3060.md):
+50 runs in 7 phases, about 10 minutes of inference. Full report in [`docs/benchmarks-rtx3060.md`](docs/benchmarks-rtx3060.md):
 
 | Finding / Tweak | Measured Impact on RTX 3060 12 GB (`Qwen4-35B-A3B` MoE vs. `Qwen2.5-7B`) |
 |---|---|
 | **KV `q8_0` + Flash Attention (`-fa on`) vs. `f16 -fa off`** | **2.3x faster prefill** (`1,982` vs. `874 tok/s`), **+62% decode** at 16K; avoids **32K CUDA OOM crash (`11,909 MiB`)** and scales cleanly to **56K @ 63.3 tok/s** |
-| **Context Allocation (`-c 16K` vs. `64K` vs. `128K`)** | Trades KV buffer directly against hot GPU MoE cache: `45%` (`72.4 tok/s`) vs. `41%` (`71.1 tok/s`) vs. `35%` (`69.7 tok/s`) |
+| **Context Allocation (`-c 16K` vs. `64K` vs. `128K`)** | A larger `-c` leaves less VRAM for the expert cache: room for `45%` vs. `41%` vs. `35%` of expert weights. On the same four short prompts: `72.4` vs. `69.6` vs. `69.7 tok/s` |
 | **Naive `--cpu-moe` Offload Signature** | Speed drops **5.5x** (`71.1 -> 12.9 tok/s`), GPU util falls to **12.2%** (`49.7 W`), while Host `load1` spikes to **13.50** (CPU `98.1%`) |
 | **Concurrency (`--parallel 4`)** | End-to-end wall-clock throughput scales **+103% (`63.69 -> 129.5 tok/s`)** from 1 to 4 concurrent requests; 6-request burst triggers `requests_deferred = 2` |
-| **Dense 7B vs. 35B-A3B MoE** | Dense 7B hits **170.2 W TDP** (`11x sw_power_cap=1`, `66.2 tok/s`), while 5x larger MoE runs **faster (`71.1 tok/s`) and 26.6 W cooler (`143.6 W`, 0 throttling)** |
+| **Dense 7B vs. 35B-A3B MoE** | On short prompts the dense 7B hits the **170 W power limit** (`sw_power_cap=1` in 11 samples, `66.2 tok/s`), while the MoE runs at **`71.1 tok/s`** and peaks **27 W lower** (`143.6 W`, no power-cap samples). On 2K–56K prompts the MoE hits the limit too (10 samples) |
 | **Observer Effect (GPU Node Overhead)** | `nvidia_gpu_exporter` (`24.6 MB`) + `node_exporter` (`25.4 MB`) + `rsyslogd` (`5.8 MB`) = **~56 MB RAM total** (10x lighter than DCGM alone) |
 
 ---
@@ -110,10 +110,11 @@ Full 40-minute, 7-phase controlled study in [`docs/benchmarks-rtx3060.md`](docs/
    docker compose up -d
    ```
 2. **Start GPU telemetry and LLM inference** natively on your Linux GPU node (`llm-node-01`):
-   - Primary GPU exporter for GeForce RTX: [`nvidia_gpu_exporter`](https://github.com/utkuozdemir/nvidia_gpu_exporter) on `:9835/metrics` (see `deploy/docker-compose/gpu-node/` for `start-llama-server.sh`, `rtx-counters.csv` for optional DCGM 4.10 A/B comparison, and `rsyslog` forwarding).
+   - Primary GPU exporter for GeForce RTX: [`nvidia_gpu_exporter`](https://github.com/utkuozdemir/nvidia_gpu_exporter) on `:9835/metrics` (see `deploy/docker-compose/gpu-node/` for `start-llama-server.sh` and `rtx-counters.csv` for optional DCGM 4.10 A/B comparison).
+   - Log forwarding: copy [`50-llm-logs.conf`](deploy/docker-compose/gpu-node/50-llm-logs.conf) to `/etc/rsyslog.d/` on the GPU node, replace `192.0.2.10` with your observability host and run `sudo rsyslogd -N1 && sudo systemctl restart rsyslog`. It sends JSON to Logstash; the action for the OpenTelemetry Collector is in the same file, commented out.
 3. **Connect metric & log collection** (pick your path):
    - **Central Metricbeat 9.2.3 + Logstash Grok (Default Verified Reference Path — Chapters 3 & 5):** `deploy/docker-compose/metricbeat-central/` (pulls `:8080`, `:9835`, `:9400`, `:9100` remotely — feeds all 18 dashboard panels with zero Elastic credentials on the GPU node) + `deploy/docker-compose/logstash/`.
-   - **OpenTelemetry Collector (Chapter 11):** `deploy/docker-compose/otel-collector/` (Prometheus pull + RFC 5424 octet-counted syslog push).
+   - **OpenTelemetry Collector (Chapter 11):** `deploy/docker-compose/otel-collector/` (Prometheus pull + RFC 5424 syslog push).
    - **Elastic Agent + Fleet (Chapter 7):** `deploy/docker-compose/fleet-agent/` (UI-managed policies for larger GPU fleets).
 4. **Import the 18-panel Kibana dashboard** (`dashboards/kibana/llm-gpu-observability-dashboard.ndjson`) via **Stack Management -> Saved Objects -> Import**.
 5. **Run the load generator** to populate all panels:

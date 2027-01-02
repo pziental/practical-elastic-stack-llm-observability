@@ -266,7 +266,7 @@ def restore_systemd_state(ssh_host, service_name, state):
         print(f"[{utc_now()}] Removing temporary benchmark unit /etc/systemd/system/{service_name} ...", flush=True)
         ssh_run(
             ssh_host,
-            f"sudo systemctl stop {service_name}; sudo rm -f /etc/systemd/system/{service_name} && sudo systemctl daemon-reload",
+            f"sudo systemctl stop {service_name} && sudo rm -f /etc/systemd/system/{service_name} && sudo systemctl daemon-reload",
             timeout=60,
         )
 
@@ -345,8 +345,10 @@ def main():
     summary_doc = {"started_utc": utc_now(), "url": args.url, "port": args.port, "phases": {}}
 
     def record(phase, idx, r, target_ctx=0, note=""):
-        if not note and r.get("generated_tokens", 0) == 0 and r.get("prompt_tokens", 0) == 0:
+        if not note and r.get("generated_tokens", 0) == 0:
             note = "empty SSE stream (0 tokens received)"
+        elif not note and phase == "phase7_live_game_gen":
+            note = "Restored optimal MoE 64K"
         row = {"phase": phase, "run_index": idx, "target_ctx": target_ctx, **r, "note": note}
         writer.writerow(row)
         csv_file.flush()
@@ -482,7 +484,7 @@ def main():
                 # Phase 7: Restore Optimal MoE + Live 3,200-token Game Generation (1 run -> 50 runs total)
                 configure_server(args, base_moe, "phase7-live-game-gen")
                 run_phase("phase7_live_game_gen", lambda: [
-                    record("phase7_live_game_gen", 1, call_completion(args.url, args.model, GAME_PROMPT, 3200), note="Restored optimal MoE 64K")
+                    record("phase7_live_game_gen", 1, call_completion(args.url, args.model, GAME_PROMPT, 3200))
                 ])
         finally:
             try:

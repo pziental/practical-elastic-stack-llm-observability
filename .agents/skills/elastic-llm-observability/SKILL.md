@@ -76,13 +76,13 @@ Choose the right exporter for the actual GPU SKU (verified in
 
 #### GPU Telemetry Exporter
 - **Consumer GeForce RTX GPUs (RTX 3060 / 3090 / 4090 / 5090) -> PRIMARY: `nvidia_gpu_exporter` (`:9835/metrics`):**
-  - Exposes **103 real-time NVML metrics** including explicit throttling flags
+  - Exposes explicit throttling flags
     (`nvidia_smi_clocks_event_reasons_sw_power_cap`, `hw_thermal_slowdown`),
     SM/memory clocks, fan %, and memory controller utilization.
   - Ultra-light footprint: **~25 MB RAM**, 0.2% CPU, 14 MB static Go binary.
 - **Datacenter GPUs (A100 / H100 / L40S) or Optional A/B Comparison -> `dcgm-exporter` (`:9400/metrics`):**
-  - On consumer GeForce cards NVIDIA disables `DCGM_FI_PROF_*`, leaving only 16
-    metrics with ~30s collection lag and ~575 MB RAM overhead.
+  - On consumer GeForce cards NVIDIA disables `DCGM_FI_PROF_*`. It uses ~575 MB RAM
+    and collects every 30 s by default (`--collect-interval`, in ms).
   - If deploying DCGM 4.10+, use the curated
     `deploy/docker-compose/gpu-node/rtx-counters.csv` (uses
     `DCGM_EXP_CLOCK_EVENTS_COUNT`, not deprecated `DCGM_FI_DEV_CLOCK_THROTTLE_REASONS`,
@@ -105,7 +105,7 @@ Choose the right exporter for the actual GPU SKU (verified in
 2. **Option 2 — Central OpenTelemetry Collector (Zero-credentials GPU node, Ch. 11):**
    - Config: `deploy/docker-compose/otel-collector/`
    - Pulls Prometheus `/metrics` and receives RFC 5424 syslog TCP on `:54526`
-     (requires `TCP_Framing="octet-counted"` in `rsyslog` on Ubuntu).
+     (newline framing, the default on both sides).
 3. **Option 3 — Elastic Agent + Fleet (Kibana UI-driven, Ch. 7 & 8):**
    - Config: `deploy/docker-compose/fleet-agent/`
    - Best for managing larger multi-GPU fleets centrally from Kibana UI.
@@ -117,9 +117,10 @@ Choose the right exporter for the actual GPU SKU (verified in
 1. Copy `.env.example` -> `.env` for each selected component and set `chmod 600 .env`.
 2. Replace `CHANGE_ME_...` passwords/tokens and RFC 5737 placeholders
    (`192.0.2.10`, `192.0.2.20`) with the user's real hostnames/IPs.
-3. On Ubuntu GPU hosts shipping `llama-server` logs via `rsyslog`, enable
-   `ForwardToSyslog=yes` in `/etc/systemd/journald.conf.d/10-forward-syslog.conf`
-   and restart `systemd-journald` + `rsyslog`.
+3. To ship `llama-server` logs, copy `deploy/docker-compose/gpu-node/50-llm-logs.conf`
+   to `/etc/rsyslog.d/` on the GPU host and restart `rsyslog`. `journald` must have
+   `ForwardToSyslog=yes`: Ubuntu 24.04 and 26.04 ship it, elsewhere check
+   `systemd-analyze cat-config systemd/journald.conf`.
 4. Start services in order:
    1. Elastic Stack 9.2.3 (`elasticsearch` healthy -> `es-init` -> `kibana` healthy)
    2. GPU + Host + LLM exporters on `llm-node-01`

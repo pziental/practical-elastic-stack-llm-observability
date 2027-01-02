@@ -16,7 +16,7 @@ metricbeat.modules:
       service.name: "llama-server"
       observer.target: "${LLM_HOST:192.0.2.20}"
 
-  # 2. Primary GPU telemetry on consumer GeForce RTX (nvidia_gpu_exporter — 103 NVML metrics)
+  # 2. Primary GPU telemetry on consumer GeForce RTX (nvidia_gpu_exporter)
   - module: prometheus
     period: 5s
     hosts: ["http://${LLM_HOST:192.0.2.20}:9835"]

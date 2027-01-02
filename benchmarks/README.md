@@ -1,6 +1,6 @@
 # Reproducible LLM Observability Benchmarks (`benchmarks/`)
 
-This directory contains the exact harness and sanitized raw measurements behind our 40-minute, 7-phase RTX 3060 12 GB study ([`docs/benchmarks-rtx3060.md`](../docs/benchmarks-rtx3060.md) and [the full article on ziental.com](https://ziental.com/blog/llm-observability-elastic-stack.html)).
+This directory contains the exact harness and sanitized raw measurements behind our RTX 3060 12 GB study (50 runs in 7 phases) ([`docs/benchmarks-rtx3060.md`](../docs/benchmarks-rtx3060.md) and [the full article on ziental.com](https://ziental.com/blog/llm-observability-elastic-stack.html)).
 
 ## Reference Hardware & Software Provenance
 
@@ -10,8 +10,8 @@ This directory contains the exact harness and sanitized raw measurements behind 
 | **Driver / CUDA** | `nvidia-headless-620-open` + `nvidia-utils-620` (CUDA 13.5 driver, bundled CUDA 12.8 runtime) |
 | **Host VM** | Ubuntu 26.04.1 LTS, 16 vCPU, 42 GiB RAM, 700 GB NVMe (`/opt/llm-models`), zero Docker |
 | **Inference Engine** | `llama.cpp` prebuilt `b13876` (`llama-server`, CUDA 12.8 x64 binary) |
-| **MoE Model** | `OpenUncensored/Qwen4-35B-A3B-Uncensored-GGUF` — `Qwen4-35B-A3B-Uncensored-Q4_K_M.gguf` (`33.53 GB`) |
-| **Dense Model** | `Qwen2.5-7B-Instruct-Q4_K_M.gguf` (`4.4 GB`) |
+| **MoE Model** | `OpenUncensored/Qwen4-35B-A3B-Uncensored-GGUF` — `Qwen4-35B-A3B-Uncensored-Q4_K_M.gguf` (`33.53 GiB`) |
+| **Dense Model** | `Qwen2.5-7B-Instruct-Q4_K_M.gguf` (`4.4 GiB`) |
 | **Exporters on GPU Host** | `nvidia_gpu_exporter` `v2.2.0` (`:9835`), `dcgm-exporter` `4.10.0` + `datacenter-gpu-manager-4-cuda13` `4.8.0` (`:9400`), `prometheus-node-exporter` (`:9100`), `rsyslogd` |
 | **Observability Stack** | Elastic Stack `9.2.3` (Elasticsearch, Kibana, Logstash, Metricbeat) + Prometheus & Grafana cross-check |
 
@@ -19,8 +19,9 @@ This directory contains the exact harness and sanitized raw measurements behind 
 
 - **Cache hygiene between phases:** Every phase that alters model flags or context allocation performs a full `systemd` restart of `llama-server` (`TimeoutStopSec=10`), clearing VRAM, KV cache, and MoE expert cache cleanly before measurement begins.
 - **Post-start CUDA assertion:** After `/health` returns `200 OK`, the harness checks `nvidia-smi` (`memory.used > 1500 MiB`) so silent CPU fallbacks cannot silently poison benchmark numbers.
-- **Phase 2A vs. 2B two-variable note:** Phase 2 compared our optimized long-context profile (`-ctk q8_0 -ctv q8_0 -fa on`) against unoptimized `llama-server` defaults (`-ctk f16 -ctv f16 -fa off`) to measure end-to-end impact on a 12 GB GPU. Isolating `f16 + -fa on` as a separate 4-cell ablation is an easy follow-up with `run_benchmarks.py`.
+- **Phase 2A vs. 2B two-variable note:** Phase 2 compared our optimized long-context profile (`-ctk q8_0 -ctv q8_0 -fa on`) against an `f16` KV cache with Flash Attention disabled (`-ctk f16 -ctv f16 -fa off`) to measure end-to-end impact on a 12 GB GPU. That isn't the out-of-the-box setup: in `b13876`, `-fa` defaults to `auto`. Isolating `f16 + -fa on` as a separate 4-cell ablation is an easy follow-up with `run_benchmarks.py`.
 - **`sw_power_cap` sampling definition:** The `11` hits reported in Phase 6 (Dense 7B) represent **11 consecutive 3-second NVML telemetry polling samples** where `nvidia_smi_clocks_event_reasons_sw_power_cap == 1` across the 5 sequential runs (not 11 separate `0 -> 1` transitions).
+- **Runs outside the CSV:** Between Phase 1 and Phase 2A we also sent three longer prompts (7,938, 31,914 and 64,771 tokens) to check larger contexts, after a Claude Code session had run short of context. They aren't in `rtx3060-runs.csv`. The server then processed all five Phase 2A prompts in full, so prompt caching didn't speed those results up. It wasn't restarted between the two phases, so Phase 2A started with a warm expert cache.
 
 ## Included Raw Data (Archived Reference Run)
 
